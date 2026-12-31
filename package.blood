@@ -1,0 +1,13 @@
+/// Pure Blood implementation of PASETO (Platform-Agnostic Security Tokens)
+/// versions v4 (`v4.local`, `v4.public`) and v2 (`v2.local`, `v2.public`),
+/// PASERK key serialization and IDs (`k4.*`, `k2.*`), Pre-Authentication
+/// Encoding (PAE), and structured JSON Claims / Footer validation.
+///
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "paseto"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

@@ -1,0 +1,202 @@
+/// Insertion-order-preserving JSON object with strict duplicate-key rejection
+/// at all nesting depths and bounded recursion (PASETO payload/footer spec).
+namespace paseto;
+
+pub const JSON_MAX_DEPTH: u64 = 128u64
+
+/// Ordered JSON object map keeping key insertion order across inserts and
+/// removals, with unique keys enforced at every level.
+@derive(std.Eq)
+pub struct JsonMap {
+    priv keys: Vec<str>,
+    priv values: Vec<std.json.Value>,
+}
+
+/// Creates an empty `JsonMap`.
+pub fn JsonMap.new() -> JsonMap {
+    JsonMap { keys: [], values: [] }
+}
+
+@inline
+pub fn JsonMap.len(m: JsonMap) -> u64 {
+    m.keys.len()
+}
+
+@inline
+pub fn JsonMap.is_empty(m: JsonMap) -> bool {
+    m.keys.len() == 0u64
+}
+
+priv fn json_map_find(m: JsonMap, key: str) -> Option<u64> {
+    let n: u64 = m.keys.len()
+    for i in 0u64..n {
+        if m.keys[i] == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Returns `true` if `key` exists in `m`.
+pub fn JsonMap.contains(m: JsonMap, key: str) -> bool {
+    json_map_find(m, key).is_some()
+}
+
+/// Borrows the JSON value for `key`, if present.
+pub fn JsonMap.get_view(m: JsonMap, key: str) -> Option<view std.json.Value> {
+    match json_map_find(m, key) {
+        .Some(idx) => m.values.get_view(idx),
+        .None => .None,
+    }
+}
+
+/// Returns a cloned copy of the JSON value for `key`, if present.
+pub fn JsonMap.get_cloned(m: JsonMap, key: str) -> Option<std.json.Value> {
+    match json_map_find(m, key) {
+        .Some(idx) => m.values.get_cloned(idx),
+        .None => .None,
+    }
+}
+
+/// Returns a string view if `key` maps to a JSON string value.
+pub fn JsonMap.get_str(m: JsonMap, key: str) -> Option<view str> {
+    match m.get_view(key) {
+        .Some(v) => v.as_str_view(),
+        .None => .None,
+    }
+}
+
+/// Inserts or updates `(key, value)` while preserving insertion order.
+pub fn JsonMap.insert(mut m: JsonMap, move key: str, move value: std.json.Value) {
+    match json_map_find(m, key) {
+        .Some(idx) => {
+            m.values[idx] = move value
+        },
+        .None => {
+            m.keys.push(move key)
+            m.values.push(move value)
+        },
+    }
+}
+
+/// Removes `key` while preserving the relative order of all remaining entries.
+pub fn JsonMap.shift_remove(mut m: JsonMap, key: str) -> Option<std.json.Value> {
+    let .Some(idx) = json_map_find(m, key) else { return .None }
+    let n: u64 = m.keys.len()
+    let new_keys: Vec<str> = Vec.with_capacity(n - 1u64)
+    let new_vals: Vec<std.json.Value> = Vec.with_capacity(n - 1u64)
+    let removed: Option<std.json.Value> = .None
+    let old_keys: Vec<str> = std.mem.replace(mut m.keys, [])
+    let old_vals: Vec<std.json.Value> = std.mem.replace(mut m.values, [])
+    let i: u64 = 0u64
+    for k in move old_keys {
+        if i != idx {
+            new_keys.push(move k)
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    for v in move old_vals {
+        if j == idx {
+            removed = .Some(move v)
+        } else {
+            new_vals.push(move v)
+        }
+        j += 1u64
+    }
+    m.keys = move new_keys
+    m.values = move new_vals
+    removed
+}
+
+/// Recursively verifies unique keys in every JSON object and enforces `depth <= 128`.
+priv fn validate_unique_json_value(v: std.json.Value, depth: u64) fails { PasetoError } {
+    if depth > JSON_MAX_DEPTH { fail .ClaimInvalidJson }
+    match v {
+        .Object { keys, values } => {
+            let count: u64 = std.num.min<u64>(keys.len(), values.len())
+            let seen: std.BTreeSet<str> = std.BTreeSet.new<str>()
+            for i in 0u64..count {
+                let k: str = keys[i].clone()
+                if !seen.insert(move k) {
+                    fail .ClaimInvalidJson
+                }
+                validate_unique_json_value(values[i], depth + 1u64)?
+            }
+        },
+        .List { items } => {
+            for i in 0u64..items.len() {
+                validate_unique_json_value(items[i], depth + 1u64)?
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => (),
+    }
+}
+
+/// Parses a top-level JSON object enforcing RFC 8259 syntax, unique object keys
+/// at every depth (O(n log n) via `std.BTreeSet`, HashDoS-free), and max nesting
+/// depth 128.
+pub fn parse_unique_json_object(text: str) -> JsonMap fails { PasetoError } {
+    let val: std.json.Value = try {
+        std.json.decode<std.json.Value>(text)?
+    } catch {
+        std.json.Bad { .. } => fail .ClaimInvalidJson,
+    }
+    validate_unique_json_value(val, 0u64)?
+    match move val {
+        .Object { keys, values } => {
+            let count: u64 = std.num.min<u64>(keys.len(), values.len())
+            let out_k: Vec<str> = Vec.with_capacity(count)
+            let out_v: Vec<std.json.Value> = Vec.with_capacity(count)
+            let kv: Vec<str> = Vec { items: move keys }
+            let vv: Vec<std.json.Value> = Vec { items: move values }
+            let i: u64 = 0u64
+            for k in move kv {
+                if i < count { out_k.push(move k) }
+                i += 1u64
+            }
+            let j: u64 = 0u64
+            for v in move vv {
+                if j < count { out_v.push(move v) }
+                j += 1u64
+            }
+            JsonMap { keys: out_k, values: out_v }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => fail .ClaimInvalidJson,
+    }
+}
+
+/// Encodes `m` as compact RFC 8259 JSON preserving exact insertion order.
+pub fn encode_json_map(m: JsonMap) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    out.push_byte('{')
+    let n: u64 = m.keys.len()
+    for i in 0u64..n {
+        if i > 0u64 { out.push_byte(',') }
+        std.json.push_str(mut out, m.keys[i])
+        out.push_byte(':')
+        let encoded_val: str = std.json.encode(m.values[i])
+        out.push_str(encoded_val)
+    }
+    out.push_byte('}')
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+/// Counts non-overlapping occurrences of `[^\\]":` per PASETO's pre-parse
+/// footer key-count DoS guard.
+pub fn count_footer_keys(s: str) -> u64 {
+    let bs: [u8] = s
+    let n: u64 = bs.len
+    if n < 3u64 { return 0u64 }
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i + 2u64 < n {
+        if bs[i] != '\\' && bs[i + 1u64] == '"' && bs[i + 2u64] == ':' {
+            count += 1u64
+            i += 3u64
+        } else {
+            i += 1u64
+        }
+    }
+    count
+}

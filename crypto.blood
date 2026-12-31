@@ -1,0 +1,253 @@
+/// Pure Blood cryptographic primitives for PASETO v4 and v2:
+/// HChaCha20, XChaCha20, XChaCha20-Poly1305, BLAKE2b (keyed and variable-length),
+/// Ed25519, strict RFC 4648 base64url (no padding), and constant-time equality.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero heap allocations on hot paths.
+namespace paseto;
+
+priv const HCHACHA_SIGMA0: u32 = 0x6170_7865u32
+priv const HCHACHA_SIGMA1: u32 = 0x3320_646eu32
+priv const HCHACHA_SIGMA2: u32 = 0x7962_2d32u32
+priv const HCHACHA_SIGMA3: u32 = 0x6b20_6574u32
+
+/// Constant-time byte-slice equality (delegates to `std.crypto.ct_eq`).
+@inline
+pub fn ct_eq(a: [u8], b: [u8]) -> bool {
+    std.crypto.ct_eq(a, b)
+}
+
+/// Constant-time equality over equal-length slices.
+@inline
+pub fn ct_eq_fixed(a: [u8], b: [u8]) -> bool requires a.len == b.len {
+    std.crypto.ct_eq_fixed(a, b)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn store_u32_le_at(mut out: [u8], pos: u64, v: u32) requires pos + 4u64 <= out.len {
+    out[pos] = (v & 0xffu32).to_u8()
+    out[pos + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
+    out[pos + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
+    out[pos + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn chacha_qr(mut x: [u32; 16], a: u64, b: u64, c: u64, d: u64) {
+    x[a] = x[a] + x[b]
+    x[d] = (x[d] ^ x[a]).rotate_left(16u32)
+    x[c] = x[c] + x[d]
+    x[b] = (x[b] ^ x[c]).rotate_left(12u32)
+    x[a] = x[a] + x[b]
+    x[d] = (x[d] ^ x[a]).rotate_left(8u32)
+    x[c] = x[c] + x[d]
+    x[b] = (x[b] ^ x[c]).rotate_left(7u32)
+}
+
+/// HChaCha20 subkey derivation (draft-irtf-cfrg-xchacha §2.2), zero heap allocations.
+@overflow(wrap)
+pub fn hchacha20(key: [u8; 32], nonce16: [u8; 16]) -> [u8; 32] {
+    let x: [u32; 16] = [
+        HCHACHA_SIGMA0,
+        HCHACHA_SIGMA1,
+        HCHACHA_SIGMA2,
+        HCHACHA_SIGMA3,
+        std.bytes.load_u32_le(key, 0u64),
+        std.bytes.load_u32_le(key, 4u64),
+        std.bytes.load_u32_le(key, 8u64),
+        std.bytes.load_u32_le(key, 12u64),
+        std.bytes.load_u32_le(key, 16u64),
+        std.bytes.load_u32_le(key, 20u64),
+        std.bytes.load_u32_le(key, 24u64),
+        std.bytes.load_u32_le(key, 28u64),
+        std.bytes.load_u32_le(nonce16, 0u64),
+        std.bytes.load_u32_le(nonce16, 4u64),
+        std.bytes.load_u32_le(nonce16, 8u64),
+        std.bytes.load_u32_le(nonce16, 12u64),
+    ]
+    for _ in 0u64..10u64 {
+        chacha_qr(mut x, 0u64, 4u64, 8u64, 12u64)
+        chacha_qr(mut x, 1u64, 5u64, 9u64, 13u64)
+        chacha_qr(mut x, 2u64, 6u64, 10u64, 14u64)
+        chacha_qr(mut x, 3u64, 7u64, 11u64, 15u64)
+        chacha_qr(mut x, 0u64, 5u64, 10u64, 15u64)
+        chacha_qr(mut x, 1u64, 6u64, 11u64, 12u64)
+        chacha_qr(mut x, 2u64, 7u64, 8u64, 13u64)
+        chacha_qr(mut x, 3u64, 4u64, 9u64, 14u64)
+    }
+    let out: [u8; 32] = [0u8; 32]
+    store_u32_le_at(mut out, 0u64, x[0u64])
+    store_u32_le_at(mut out, 4u64, x[1u64])
+    store_u32_le_at(mut out, 8u64, x[2u64])
+    store_u32_le_at(mut out, 12u64, x[3u64])
+    store_u32_le_at(mut out, 16u64, x[12u64])
+    store_u32_le_at(mut out, 20u64, x[13u64])
+    store_u32_le_at(mut out, 24u64, x[14u64])
+    store_u32_le_at(mut out, 28u64, x[15u64])
+    std.mem.volatile_zero_slice(mut x)
+    out
+}
+
+@inline
+priv fn xchacha_derive(key: [u8; 32], nonce: [u8; 24]) -> ([u8; 32], [u8; 12]) {
+    let n16: [u8; 16] = [
+        nonce[0u64], nonce[1u64], nonce[2u64], nonce[3u64],
+        nonce[4u64], nonce[5u64], nonce[6u64], nonce[7u64],
+        nonce[8u64], nonce[9u64], nonce[10u64], nonce[11u64],
+        nonce[12u64], nonce[13u64], nonce[14u64], nonce[15u64],
+    ]
+    let subkey: [u8; 32] = hchacha20(key, n16)
+    let subnonce: [u8; 12] = [
+        0u8, 0u8, 0u8, 0u8,
+        nonce[16u64], nonce[17u64], nonce[18u64], nonce[19u64],
+        nonce[20u64], nonce[21u64], nonce[22u64], nonce[23u64],
+    ]
+    (subkey, subnonce)
+}
+
+/// XChaCha20 stream cipher XOR directly into `out`, with zero heap allocations.
+pub fn xchacha20_xor_into(
+    key: [u8; 32],
+    nonce: [u8; 24],
+    counter: u32,
+    data: [u8],
+    mut out: [u8],
+) fails { PasetoError } {
+    if out.len != data.len { fail .BufferTooSmall }
+    let (subkey, subnonce): ([u8; 32], [u8; 12]) = xchacha_derive(key, nonce)
+    defer std.mem.volatile_zero(mut subkey)
+    defer std.mem.volatile_zero(mut subnonce)
+    try {
+        std.crypto.chacha20_xor_into(subkey, counter, subnonce, data, mut out)?
+    } catch {
+        std.crypto.AeadSealError.InputTooLong => fail .Encryption,
+    }
+}
+
+/// XChaCha20-Poly1305 AEAD seal directly into `out` (`plain.len + 16` bytes),
+/// with zero heap allocations.
+pub fn xchacha20_poly1305_seal_into(
+    key: [u8; 32],
+    nonce: [u8; 24],
+    aad: [u8],
+    plain: [u8],
+    mut out: [u8],
+) fails { PasetoError } {
+    if out.len < 16u64 || out.len - 16u64 != plain.len { fail .BufferTooSmall }
+    let (subkey, subnonce): ([u8; 32], [u8; 12]) = xchacha_derive(key, nonce)
+    defer std.mem.volatile_zero(mut subkey)
+    defer std.mem.volatile_zero(mut subnonce)
+    try {
+        std.crypto.chacha20_poly1305_seal_into(subkey, subnonce, aad, plain, mut out)?
+    } catch {
+        std.crypto.AeadSealError.InputTooLong => fail .Encryption,
+    }
+}
+
+/// XChaCha20-Poly1305 AEAD open directly into `out` (`sealed.len - 16` bytes),
+/// with zero heap allocations. Wipes `out` on authentication failure.
+pub fn xchacha20_poly1305_open_into(
+    key: [u8; 32],
+    nonce: [u8; 24],
+    aad: [u8],
+    sealed: [u8],
+    mut out: [u8],
+) fails { PasetoError } {
+    if sealed.len < 16u64 { fail .TokenFormat }
+    if out.len != sealed.len - 16u64 { fail .BufferTooSmall }
+    let (subkey, subnonce): ([u8; 32], [u8; 12]) = xchacha_derive(key, nonce)
+    defer std.mem.volatile_zero(mut subkey)
+    defer std.mem.volatile_zero(mut subnonce)
+    try {
+        std.crypto.chacha20_poly1305_open_into(subkey, subnonce, aad, sealed, mut out)?
+    } catch {
+        std.crypto.AeadOpenError.BadTag => fail .TokenValidation,
+        std.crypto.AeadOpenError.InputTooLong => fail .TokenValidation,
+    }
+}
+
+/// Unkeyed variable-length BLAKE2b directly into `out` (`1..=64` bytes), zero heap allocations.
+pub fn blake2b_into(data: [u8], mut out: [u8]) fails { PasetoError } {
+    try {
+        std.crypto.blake2b_into(data, mut out)?
+    } catch {
+        std.crypto.Blake2bError.InvalidOutputLength => fail .Encryption,
+        std.crypto.Blake2bError.InvalidKeyLength => fail .Key,
+    }
+}
+
+/// Keyed variable-length BLAKE2b directly into `out` (`1..=64` bytes), zero heap allocations.
+pub fn blake2b_keyed_into(key: [u8], data: [u8], mut out: [u8]) fails { PasetoError } {
+    try {
+        std.crypto.blake2b_keyed_into(key, data, mut out)?
+    } catch {
+        std.crypto.Blake2bError.InvalidOutputLength => fail .Encryption,
+        std.crypto.Blake2bError.InvalidKeyLength => fail .Key,
+    }
+}
+
+/// Derives an Ed25519 32-byte public key from a 32-byte seed.
+@inline
+pub fn ed25519_public(seed: [u8; 32]) -> [u8; 32] {
+    std.crypto.ed25519_public(seed)
+}
+
+/// Produces a deterministic RFC 8032 Ed25519 64-byte signature over `message`.
+@inline
+pub fn ed25519_sign(seed: [u8; 32], message: [u8]) -> [u8; 64] {
+    std.crypto.ed25519_sign_bytes(seed, message)
+}
+
+/// Verifies an RFC 8032 Ed25519 signature over `message`.
+@inline
+pub fn ed25519_verify(public_key: [u8; 32], message: [u8], signature: [u8]) -> bool {
+    std.crypto.ed25519_verify_bytes(public_key, message, signature) is std.crypto.SignatureCheck.Valid
+}
+
+/// Exact RFC 4648 base64url (no padding) encoded length for `raw_len` bytes.
+@inline
+pub fn b64url_encoded_len(raw_len: u64) -> u64 {
+    std.enc.base64_encoded_len(raw_len, std.enc.Base64.UrlNoPad)
+}
+
+/// Exact decoded byte length for a valid base64url (no padding) input of length `enc_len`.
+@inline
+pub fn b64url_decoded_len(enc_len: u64) -> u64 fails { PasetoError } {
+    let rem: u64 = enc_len & 3u64
+    if rem == 1u64 { fail .Base64 }
+    let tail: u64 = if rem == 0u64 { 0u64 } else { rem - 1u64 }
+    (enc_len >> 2u64) * 3u64 + tail
+}
+
+/// Encodes `bytes` as strict RFC 4648 base64url (no padding) into `out`, zero heap allocations.
+pub fn b64url_encode_into(bytes: [u8], mut out: [u8]) -> u64 fails { PasetoError } {
+    let need: u64 = b64url_encoded_len(bytes.len)
+    if out.len < need { fail .BufferTooSmall }
+    std.enc.base64_encode_into(bytes, std.enc.Base64.UrlNoPad, mut out)
+}
+
+/// Encodes `bytes` as a base64url (no padding) string.
+@inline
+pub fn b64url_encode(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, std.enc.Base64.UrlNoPad)
+}
+
+/// Decodes strict RFC 4648 base64url (no padding) into `out`, rejecting padding,
+/// whitespace, invalid characters, and non-canonical trailing bits. Zero heap allocations.
+pub fn b64url_decode_into(encoded: [u8], mut out: [u8]) -> u64 fails { PasetoError } {
+    let need: u64 = b64url_decoded_len(encoded.len)?
+    if out.len < need { fail .BufferTooSmall }
+    try {
+        std.enc.base64_decode_into(encoded, std.enc.Base64.UrlNoPad, mut out)?
+    } catch {
+        std.Malformed { .. } => fail .Base64,
+    }
+}
+
+/// Decodes strict RFC 4648 base64url (no padding) into an owned `Vec<u8>`.
+pub fn b64url_decode(encoded: [u8]) -> Vec<u8> fails { PasetoError } {
+    try {
+        std.enc.base64_decode_vec(encoded, std.enc.Base64.UrlNoPad)?
+    } catch {
+        std.Malformed { .. } => fail .Base64,
+    }
+}

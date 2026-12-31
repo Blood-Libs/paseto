@@ -1,0 +1,272 @@
+/// PASERK key serialization (`k4.local`, `k4.public`, `k4.secret`,
+/// `k2.local`, `k2.public`, `k2.secret`) and BLAKE2b-264 key identifiers
+/// (`k4.lid`, `k4.pid`, `k4.sid`, `k2.lid`, `k2.pid`, `k2.sid`).
+namespace paseto;
+
+/// Encoded PASERK key identifier (`h || base64url(BLAKE2b-264(h || paserk))`).
+pub struct PaserkId {
+    priv hdr: str,
+    priv ident: str,
+}
+
+priv const PASERK_ID_DIGEST_LEN: u64 = 33u64
+priv const PASERK_ID_B64_LEN: u64 = 44u64
+
+priv fn paserk_version_prefix(v: Version) -> str {
+    match v {
+        .V2 => "k2",
+        .V4 => "k4",
+    }
+}
+
+priv fn paserk_local_header(v: Version) -> str {
+    match v {
+        .V2 => "k2.local.",
+        .V4 => "k4.local.",
+    }
+}
+
+priv fn paserk_public_header(v: Version) -> str {
+    match v {
+        .V2 => "k2.public.",
+        .V4 => "k4.public.",
+    }
+}
+
+priv fn paserk_secret_header(v: Version) -> str {
+    match v {
+        .V2 => "k2.secret.",
+        .V4 => "k4.secret.",
+    }
+}
+
+priv fn paserk_lid_header(v: Version) -> str {
+    match v {
+        .V2 => "k2.lid.",
+        .V4 => "k4.lid.",
+    }
+}
+
+priv fn paserk_pid_header(v: Version) -> str {
+    match v {
+        .V2 => "k2.pid.",
+        .V4 => "k4.pid.",
+    }
+}
+
+priv fn paserk_sid_header(v: Version) -> str {
+    match v {
+        .V2 => "k2.sid.",
+        .V4 => "k4.sid.",
+    }
+}
+
+/// Writes `header || base64url(raw)` into `out` with zero heap allocations.
+pub fn format_paserk_into(header: [u8], raw: [u8], mut out: [u8]) -> u64 fails { PasetoError } {
+    let b64_len: u64 = b64url_encoded_len(raw.len)
+    let total: u64 = header.len + b64_len
+    if out.len < total { fail .BufferTooSmall }
+    for i in 0u64..header.len {
+        out[i] = header[i]
+    }
+    let written: u64 = b64url_encode_into(raw, mut out[header.len..total])?
+    header.len + written
+}
+
+/// Computes `id_header || base64url(BLAKE2b-264(id_header || key_header || base64url(raw)))`
+/// directly into `out` (51 bytes) with zero heap allocations.
+pub fn paserk_id_into(
+    id_header: [u8],
+    key_header: [u8],
+    raw: [u8],
+    mut out: [u8],
+) -> u64 fails { PasetoError } {
+    let total: u64 = id_header.len + PASERK_ID_B64_LEN
+    if out.len < total { fail .BufferTooSmall }
+    // `raw` is at most 64 bytes -> base64url is at most 86 bytes.
+    let key_b64: [u8; 96] = [0u8; 96]
+    defer std.mem.volatile_zero(mut key_b64)
+    let b64_len: u64 = b64url_encode_into(raw, mut key_b64)?
+    let hasher: std.crypto.Blake2b = try {
+        std.crypto.Blake2b.new_with_len(PASERK_ID_DIGEST_LEN)?
+    } catch {
+        std.crypto.Blake2bError.InvalidOutputLength => fail .PaserkParsing,
+        std.crypto.Blake2bError.InvalidKeyLength => fail .PaserkParsing,
+    }
+    hasher.update(id_header)
+    hasher.update(key_header)
+    hasher.update(key_b64[0u64..b64_len])
+    let digest: [u8; 33] = [0u8; 33]
+    hasher.finish_into_wipe(mut digest)
+    for i in 0u64..id_header.len {
+        out[i] = id_header[i]
+    }
+    let enc_len: u64 = b64url_encode_into(digest, mut out[id_header.len..total])?
+    id_header.len + enc_len
+}
+
+priv fn bytes_to_ascii_str(bs: [u8]) -> str fails { PasetoError } {
+    try {
+        std.text.from_utf8_slice(bs)?
+    } catch {
+        std.Malformed { .. } => fail .PaserkParsing,
+    }
+}
+
+/// Formats a `SymmetricKey` as `k4.local.<b64>` or `k2.local.<b64>`.
+pub fn SymmetricKey.to_paserk(k: SymmetricKey) -> str {
+    let hdr: str = paserk_local_header(k.version())
+    let out: str = hdr.clone()
+    out.push(b64url_encode(k.as_bytes()))
+    out
+}
+
+/// Formats an `AsymmetricPublicKey` as `k4.public.<b64>` or `k2.public.<b64>`.
+pub fn AsymmetricPublicKey.to_paserk(k: AsymmetricPublicKey) -> str {
+    let hdr: str = paserk_public_header(k.version())
+    let out: str = hdr.clone()
+    out.push(b64url_encode(k.as_bytes()))
+    out
+}
+
+/// Formats an `AsymmetricSecretKey` as `k4.secret.<b64>` or `k2.secret.<b64>`.
+pub fn AsymmetricSecretKey.to_paserk(k: AsymmetricSecretKey) -> str {
+    let hdr: str = paserk_secret_header(k.version())
+    let out: str = hdr.clone()
+    out.push(b64url_encode(k.as_bytes()))
+    out
+}
+
+/// Validates `"<ver>.<kind>.<b64>"` and decodes into `out[0..expected_len]`.
+priv fn parse_paserk_into(
+    input: [u8],
+    expected_ver: [u8],
+    expected_kind: [u8],
+    mut out: [u8],
+) fails { PasetoError } {
+    let dot1: u64 = std.bytes.find_byte(input, 0u64, input.len, '.')
+    if dot1 >= input.len { fail .PaserkParsing }
+    let dot2: u64 = std.bytes.find_byte(input, dot1 + 1u64, input.len, '.')
+    if dot2 >= input.len { fail .PaserkParsing }
+    let dot3: u64 = std.bytes.find_byte(input, dot2 + 1u64, input.len, '.')
+    if dot3 < input.len { fail .PaserkParsing }
+    let ver_part: [u8] = input[0u64..dot1]
+    let kind_part: [u8] = input[dot1 + 1u64..dot2]
+    let data_part: [u8] = input[dot2 + 1u64..input.len]
+    if !ct_eq(ver_part, expected_ver) || !ct_eq(kind_part, expected_kind) {
+        fail .PaserkParsing
+    }
+    let decoded_len: u64 = b64url_decoded_len(data_part.len)?
+    if decoded_len != out.len { fail .PaserkParsing }
+    let got: u64 = b64url_decode_into(data_part, mut out)?
+    if got != out.len { fail .PaserkParsing }
+}
+
+/// Parses a `k4.local.<b64>` or `k2.local.<b64>` PASERK string.
+pub fn SymmetricKey.from_paserk(version: Version, s: str) -> SymmetricKey fails { PasetoError } {
+    let buf: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut buf)
+    parse_paserk_into(s, paserk_version_prefix(version), "local", mut buf)?
+    SymmetricKey.from_array(version, buf)
+}
+
+/// Parses a `k4.public.<b64>` or `k2.public.<b64>` PASERK string.
+pub fn AsymmetricPublicKey.from_paserk(version: Version, s: str) -> AsymmetricPublicKey fails { PasetoError } {
+    let buf: [u8; 32] = [0u8; 32]
+    parse_paserk_into(s, paserk_version_prefix(version), "public", mut buf)?
+    AsymmetricPublicKey.from_array(version, buf)
+}
+
+/// Parses a `k4.secret.<b64>` or `k2.secret.<b64>` PASERK string and validates
+/// that the Ed25519 seed matches its embedded public key.
+pub fn AsymmetricSecretKey.from_paserk(version: Version, s: str) -> AsymmetricSecretKey fails { PasetoError } {
+    let buf: [u8; 64] = [0u8; 64]
+    defer std.mem.volatile_zero(mut buf)
+    parse_paserk_into(s, paserk_version_prefix(version), "secret", mut buf)?
+    AsymmetricSecretKey.from_bytes(version, buf)?
+}
+
+/// Computes the `k4.lid` or `k2.lid` PASERK ID for a `SymmetricKey`.
+pub fn PaserkId.from_symmetric(k: SymmetricKey) -> PaserkId fails { PasetoError } {
+    let id_hdr: str = paserk_lid_header(k.version())
+    let key_hdr: str = paserk_local_header(k.version())
+    let buf: [u8; 56] = [0u8; 56]
+    let n: u64 = paserk_id_into(id_hdr, key_hdr, k.as_bytes(), mut buf)?
+    let ident: str = bytes_to_ascii_str(buf[id_hdr.len()..n])?
+    PaserkId { hdr: id_hdr, ident }
+}
+
+/// Computes the `k4.pid` or `k2.pid` PASERK ID for an `AsymmetricPublicKey`.
+pub fn PaserkId.from_public(k: AsymmetricPublicKey) -> PaserkId fails { PasetoError } {
+    let id_hdr: str = paserk_pid_header(k.version())
+    let key_hdr: str = paserk_public_header(k.version())
+    let buf: [u8; 56] = [0u8; 56]
+    let n: u64 = paserk_id_into(id_hdr, key_hdr, k.as_bytes(), mut buf)?
+    let ident: str = bytes_to_ascii_str(buf[id_hdr.len()..n])?
+    PaserkId { hdr: id_hdr, ident }
+}
+
+/// Computes the `k4.sid` or `k2.sid` PASERK ID for an `AsymmetricSecretKey`.
+pub fn PaserkId.from_secret(k: AsymmetricSecretKey) -> PaserkId fails { PasetoError } {
+    let id_hdr: str = paserk_sid_header(k.version())
+    let key_hdr: str = paserk_secret_header(k.version())
+    let buf: [u8; 56] = [0u8; 56]
+    let n: u64 = paserk_id_into(id_hdr, key_hdr, k.as_bytes(), mut buf)?
+    let ident: str = bytes_to_ascii_str(buf[id_hdr.len()..n])?
+    PaserkId { hdr: id_hdr, ident }
+}
+
+/// Parses a PASERK ID string (`k2.lid.*`, `k2.pid.*`, `k2.sid.*`, `k4.lid.*`,
+/// `k4.pid.*`, `k4.sid.*`), validating prefix and 44-character base64url body.
+pub fn PaserkId.from_str(s: str) -> PaserkId fails { PasetoError } {
+    let bytes: [u8] = s
+    let dot1: u64 = std.bytes.find_byte(bytes, 0u64, bytes.len, '.')
+    if dot1 >= bytes.len { fail .PaserkParsing }
+    let dot2: u64 = std.bytes.find_byte(bytes, dot1 + 1u64, bytes.len, '.')
+    if dot2 >= bytes.len { fail .PaserkParsing }
+    let dot3: u64 = std.bytes.find_byte(bytes, dot2 + 1u64, bytes.len, '.')
+    if dot3 < bytes.len { fail .PaserkParsing }
+    let ver: view str = s[0u64..dot1]
+    let kind: view str = s[dot1 + 1u64..dot2]
+    let ident_bytes: [u8] = bytes[dot2 + 1u64..bytes.len]
+    let ver_ok: bool = ver == "k2" || ver == "k4"
+    let kind_ok: bool = kind == "lid" || kind == "pid" || kind == "sid"
+    if !ver_ok || !kind_ok || ident_bytes.len != PASERK_ID_B64_LEN {
+        fail .PaserkParsing
+    }
+    let tmp: [u8; 33] = [0u8; 33]
+    let _ = b64url_decode_into(ident_bytes, mut tmp)?
+    let hdr: str = s[0u64..dot2 + 1u64].clone()
+    let ident: str = s[dot2 + 1u64..s.len()].clone()
+    PaserkId { hdr, ident }
+}
+
+/// Formats a `PaserkId` back to its canonical string (`"k4.pid...."`).
+pub fn PaserkId.to_str(id: PaserkId) -> str {
+    let out: str = id.hdr.clone()
+    out.push(id.ident)
+    out
+}
+
+/// Returns the header prefix (e.g. `"k4.pid."`).
+@inline
+pub fn PaserkId.header(id: PaserkId) -> view str {
+    id.hdr
+}
+
+/// Returns the 44-character base64url identifier body.
+@inline
+pub fn PaserkId.identifier(id: PaserkId) -> view str {
+    id.ident
+}
+
+/// Constant-time comparison of two `PaserkId` values.
+pub fn PaserkId.ct_eq(a: PaserkId, b: PaserkId) -> bool {
+    ct_eq(a.hdr, b.hdr) && ct_eq(a.ident, b.ident)
+}
+
+impl std.Eq for PaserkId {
+    fn eq(a: PaserkId, b: PaserkId) -> bool {
+        PaserkId.ct_eq(a, b)
+    }
+}

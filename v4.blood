@@ -1,0 +1,373 @@
+/// PASETO Version 4 (`v4.local` and `v4.public`):
+/// - `v4.local`: BLAKE2b key splitting + XChaCha20 stream encryption +
+///   PAE + BLAKE2b-256 MAC with constant-time verification.
+/// - `v4.public`: PAE + deterministic RFC 8032 Ed25519 signing and verification.
+namespace paseto;
+
+pub const V4_LOCAL_HEADER: str = "v4.local."
+pub const V4_PUBLIC_HEADER: str = "v4.public."
+pub const V4_LOCAL_NONCE_LEN: u64 = 32u64
+pub const V4_LOCAL_TAG_LEN: u64 = 32u64
+pub const V4_PUBLIC_SIG_LEN: u64 = 64u64
+
+priv const V4_ENC_SEP: str = "paseto-encryption-key"
+priv const V4_AUTH_SEP: str = "paseto-auth-key-for-aead"
+
+/// Derives `(enc_key, enc_nonce, auth_key)` from the 32-byte symmetric key and
+/// 32-byte nonce per PASETO v4.local, using zero heap allocations and wiping
+/// intermediate stack buffers.
+pub fn v4_key_split(
+    sk: [u8; 32],
+    nonce: [u8; 32],
+    mut enc_key: [u8; 32],
+    mut enc_nonce: [u8; 24],
+    mut auth_key: [u8; 32],
+) fails { PasetoError } {
+    let m1: [u8; 53] = [0u8; 53]
+    defer std.mem.volatile_zero(mut m1)
+    let enc_sep: [u8] = V4_ENC_SEP
+    for i in 0u64..21u64 { m1[i] = enc_sep[i] }
+    for i in 0u64..32u64 { m1[21u64 + i] = nonce[i] }
+
+    let tmp: [u8; 56] = [0u8; 56]
+    defer std.mem.volatile_zero(mut tmp)
+    blake2b_keyed_into(sk, m1, mut tmp)?
+    for i in 0u64..32u64 { enc_key[i] = tmp[i] }
+    for i in 0u64..24u64 { enc_nonce[i] = tmp[32u64 + i] }
+
+    let m2: [u8; 56] = [0u8; 56]
+    defer std.mem.volatile_zero(mut m2)
+    let auth_sep: [u8] = V4_AUTH_SEP
+    for i in 0u64..24u64 { m2[i] = auth_sep[i] }
+    for i in 0u64..32u64 { m2[24u64 + i] = nonce[i] }
+    blake2b_keyed_into(sk, m2, mut auth_key)?
+}
+
+/// Computes the exact ASCII byte length of a `v4.local` token for `(msg_len, footer_len)`.
+@inline
+pub fn v4_local_token_len(msg_len: u64, footer_len: u64) -> u64 {
+    let body_b64: u64 = b64url_encoded_len(64u64 + msg_len)
+    let foot_b64: u64 = if footer_len > 0u64 { 1u64 + b64url_encoded_len(footer_len) } else { 0u64 }
+    9u64 + body_b64 + foot_b64
+}
+
+/// Zero-allocation `v4.local` encryption into caller buffer `out` for messages up
+/// to 2048 bytes (`n || c || t` staged on the stack). Returns ASCII bytes written.
+pub fn v4_local_encrypt_into(
+    sk: SymmetricKey,
+    nonce: [u8; 32],
+    message: [u8],
+    footer: [u8],
+    implicit_assert: [u8],
+    mut out: [u8],
+) -> u64 fails { PasetoError } {
+    if sk.version() != .V4 { fail .Key }
+    if message.len == 0u64 { fail .EmptyPayload }
+    if message.len > 2048u64 { fail .BufferTooSmall }
+    let need: u64 = v4_local_token_len(message.len, footer.len)
+    if out.len < need { fail .BufferTooSmall }
+
+    let enc_key: [u8; 32] = [0u8; 32]
+    let enc_nonce: [u8; 24] = [0u8; 24]
+    let auth_key: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut enc_key)
+    defer std.mem.volatile_zero(mut enc_nonce)
+    defer std.mem.volatile_zero(mut auth_key)
+    v4_key_split(sk.to_array(), nonce, mut enc_key, mut enc_nonce, mut auth_key)?
+
+    let body: [u8; 2112] = [0u8; 2112]
+    let raw_len: u64 = 64u64 + message.len
+    for i in 0u64..32u64 { body[i] = nonce[i] }
+    xchacha20_xor_into(enc_key, enc_nonce, 0u32, message, mut body[32u64..32u64 + message.len])?
+    let tag: [u8; 32] = [0u8; 32]
+    pae5_blake2b_mac_into(
+        auth_key,
+        V4_LOCAL_HEADER,
+        nonce,
+        body[32u64..32u64 + message.len],
+        footer,
+        implicit_assert,
+        mut tag,
+    )?
+    for i in 0u64..32u64 { body[32u64 + message.len + i] = tag[i] }
+
+    let hdr: [u8] = V4_LOCAL_HEADER
+    for i in 0u64..9u64 { out[i] = hdr[i] }
+    let w1: u64 = b64url_encode_into(body[0u64..raw_len], mut out[9u64..need])?
+    let pos: u64 = 9u64 + w1
+    if footer.len > 0u64 {
+        out[pos] = '.'
+        pos += 1u64
+        let w2: u64 = b64url_encode_into(footer, mut out[pos..need])?
+        pos += w2
+    }
+    pos
+}
+
+/// Deterministic `v4.local` encryption using an explicit 32-byte nonce.
+pub fn v4_local_encrypt_with_nonce(
+    sk: SymmetricKey,
+    nonce: [u8; 32],
+    message: str,
+    footer: [u8],
+    implicit_assert: [u8],
+) -> str fails { PasetoError } {
+    if sk.version() != .V4 { fail .Key }
+    let msg_bytes: [u8] = message
+    if msg_bytes.len == 0u64 { fail .EmptyPayload }
+
+    let enc_key: [u8; 32] = [0u8; 32]
+    let enc_nonce: [u8; 24] = [0u8; 24]
+    let auth_key: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut enc_key)
+    defer std.mem.volatile_zero(mut enc_nonce)
+    defer std.mem.volatile_zero(mut auth_key)
+    v4_key_split(sk.to_array(), nonce, mut enc_key, mut enc_nonce, mut auth_key)?
+
+    let raw_len: u64 = 64u64 + msg_bytes.len
+    if msg_bytes.len <= 2048u64 {
+        let body: [u8; 2112] = [0u8; 2112]
+        for i in 0u64..32u64 { body[i] = nonce[i] }
+        xchacha20_xor_into(enc_key, enc_nonce, 0u32, msg_bytes, mut body[32u64..32u64 + msg_bytes.len])?
+        let tag: [u8; 32] = [0u8; 32]
+        pae5_blake2b_mac_into(
+            auth_key,
+            V4_LOCAL_HEADER,
+            nonce,
+            body[32u64..32u64 + msg_bytes.len],
+            footer,
+            implicit_assert,
+            mut tag,
+        )?
+        for i in 0u64..32u64 { body[32u64 + msg_bytes.len + i] = tag[i] }
+        return assemble_token_string(V4_LOCAL_HEADER, body[0u64..raw_len], footer)?
+    }
+
+    let body_buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(raw_len)
+    body_buf.copy_from_slice(0u64, nonce, 0u64, 32u64)
+    {
+        let ct_dst: [u8] = body_buf.slice_mut(32u64, 32u64 + msg_bytes.len)
+        xchacha20_xor_into(enc_key, enc_nonce, 0u32, msg_bytes, mut ct_dst)?
+    }
+    let tag: [u8; 32] = [0u8; 32]
+    pae5_blake2b_mac_into(
+        auth_key,
+        V4_LOCAL_HEADER,
+        nonce,
+        body_buf.view_of()[32u64..32u64 + msg_bytes.len],
+        footer,
+        implicit_assert,
+        mut tag,
+    )?
+    body_buf.copy_from_slice(32u64 + msg_bytes.len, tag, 0u64, 32u64)
+    assemble_token_string(V4_LOCAL_HEADER, body_buf.view_of(), footer)?
+}
+
+/// Zero-allocation `v4.local` verification and decryption directly from raw token
+/// bytes into caller-provided `out_payload` and `out_footer` buffers (for decoded
+/// bodies up to 2112 bytes and footers up to 512 bytes). Returns `(payload_len, footer_len)`.
+pub fn v4_local_decrypt_into(
+    sk: SymmetricKey,
+    token_bytes: [u8],
+    expected_footer: Option<[u8]>,
+    implicit_assert: [u8],
+    mut out_payload: [u8],
+    mut out_footer: [u8],
+) -> (u64, u64) fails { PasetoError } {
+    if sk.version() != .V4 { fail .Key }
+    let frame: TokenFrame = split_token_frame(token_bytes)?
+    if frame.version != .V4 || frame.purpose != .Local { fail .TokenFormat }
+
+    let body_dec_len: u64 = b64url_decoded_len(frame.payload_end - frame.payload_start)?
+    if body_dec_len > 2112u64 { fail .BufferTooSmall }
+    let body_buf: [u8; 2112] = [0u8; 2112]
+    let mlen: u64 = b64url_decode_into(token_bytes[frame.payload_start..frame.payload_end], mut body_buf)?
+    if mlen <= 64u64 { fail .TokenFormat }
+
+    let flen: u64 = 0u64
+    if frame.has_footer {
+        let f_dec_len: u64 = b64url_decoded_len(frame.footer_end - frame.footer_start)?
+        if f_dec_len > out_footer.len { fail .BufferTooSmall }
+        flen = b64url_decode_into(token_bytes[frame.footer_start..frame.footer_end], mut out_footer)?
+    }
+    let foot_slice: [u8] = out_footer[0u64..flen]
+    validate_footer(foot_slice, expected_footer)?
+
+    let nonce: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { nonce[i] = body_buf[i] }
+    let ct_len: u64 = mlen - 64u64
+    if out_payload.len < ct_len { fail .BufferTooSmall }
+
+    let enc_key: [u8; 32] = [0u8; 32]
+    let enc_nonce: [u8; 24] = [0u8; 24]
+    let auth_key: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut enc_key)
+    defer std.mem.volatile_zero(mut enc_nonce)
+    defer std.mem.volatile_zero(mut auth_key)
+    v4_key_split(sk.to_array(), nonce, mut enc_key, mut enc_nonce, mut auth_key)?
+
+    let computed_tag: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut computed_tag)
+    pae5_blake2b_mac_into(
+        auth_key,
+        V4_LOCAL_HEADER,
+        nonce,
+        body_buf[32u64..32u64 + ct_len],
+        foot_slice,
+        implicit_assert,
+        mut computed_tag,
+    )?
+    if !ct_eq_fixed(computed_tag, body_buf[32u64 + ct_len..mlen]) {
+        fail .TokenValidation
+    }
+    xchacha20_xor_into(enc_key, enc_nonce, 0u32, body_buf[32u64..32u64 + ct_len], mut out_payload[0u64..ct_len])?
+    try {
+        std.bytes.validate_utf8(out_payload[0u64..ct_len])?
+    } catch {
+        std.Malformed { .. } => {
+            std.mem.volatile_zero(mut out_payload[0u64..ct_len])
+            fail .PayloadInvalidUtf8
+        },
+    }
+    (ct_len, flen)
+}
+
+/// Verifies and decrypts a parsed `v4.local` `UntrustedToken`.
+pub fn v4_local_decrypt(
+    sk: SymmetricKey,
+    token: UntrustedToken,
+    expected_footer: Option<[u8]>,
+    implicit_assert: [u8],
+) -> TrustedToken fails { PasetoError } {
+    if sk.version() != .V4 { fail .Key }
+    if token.version() != .V4 || token.purpose() != .Local { fail .TokenFormat }
+    validate_footer(token.untrusted_footer(), expected_footer)?
+
+    let nc: [u8] = token.untrusted_message()
+    if nc.len <= 64u64 { fail .TokenFormat }
+    let nonce: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { nonce[i] = nc[i] }
+    let ct_len: u64 = nc.len - 64u64
+    let ct: [u8] = nc[32u64..32u64 + ct_len]
+    let tag: [u8] = nc[32u64 + ct_len..nc.len]
+    let foot: [u8] = token.untrusted_footer()
+
+    let enc_key: [u8; 32] = [0u8; 32]
+    let enc_nonce: [u8; 24] = [0u8; 24]
+    let auth_key: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut enc_key)
+    defer std.mem.volatile_zero(mut enc_nonce)
+    defer std.mem.volatile_zero(mut auth_key)
+    v4_key_split(sk.to_array(), nonce, mut enc_key, mut enc_nonce, mut auth_key)?
+
+    let computed_tag: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut computed_tag)
+    pae5_blake2b_mac_into(auth_key, V4_LOCAL_HEADER, nonce, ct, foot, implicit_assert, mut computed_tag)?
+    if !ct_eq_fixed(computed_tag, tag) {
+        fail .TokenValidation
+    }
+
+    if ct_len <= 2048u64 {
+        let pt_stack: [u8; 2048] = [0u8; 2048]
+        defer std.mem.volatile_zero(mut pt_stack[0u64..ct_len])
+        xchacha20_xor_into(enc_key, enc_nonce, 0u32, ct, mut pt_stack[0u64..ct_len])?
+        return trusted_from_parts(V4_LOCAL_HEADER, pt_stack[0u64..ct_len], foot, implicit_assert)?
+    }
+
+    let pt_buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(ct_len)
+    defer pt_buf.zeroize()
+    {
+        let dst: [u8] = pt_buf.slice_mut(0u64, ct_len)
+        xchacha20_xor_into(enc_key, enc_nonce, 0u32, ct, mut dst)?
+    }
+    trusted_from_parts(V4_LOCAL_HEADER, pt_buf.view_of(), foot, implicit_assert)?
+}
+
+/// Parses, verifies, and decrypts a `v4.local` token string in one step.
+pub fn v4_local_decrypt_str(
+    sk: SymmetricKey,
+    token: str,
+    expected_footer: Option<[u8]>,
+    implicit_assert: [u8],
+) -> TrustedToken fails { PasetoError } {
+    let ut: UntrustedToken = UntrustedToken.parse_v4_local(token)?
+    v4_local_decrypt(sk, ut, expected_footer, implicit_assert)?
+}
+
+/// Signs a `v4.public` token deterministically using Ed25519 over PAE.
+pub fn v4_public_sign(
+    sk: AsymmetricSecretKey,
+    message: str,
+    footer: [u8],
+    implicit_assert: [u8],
+) -> str fails { PasetoError } {
+    if sk.version() != .V4 { fail .Key }
+    let msg: [u8] = message
+    if msg.len == 0u64 { fail .EmptyPayload }
+
+    let m2_len: u64 = pae4_len(9u64 + 1u64, msg.len, footer.len, implicit_assert.len)
+    let sig: [u8; 64] = if m2_len <= 4096u64 {
+        let pae_stack: [u8; 4096] = [0u8; 4096]
+        let n: u64 = pae4_into(V4_PUBLIC_HEADER, msg, footer, implicit_assert, mut pae_stack)?
+        ed25519_sign(sk.seed_array(), pae_stack[0u64..n])
+    } else {
+        let pae_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(m2_len)
+        pae4_push(V4_PUBLIC_HEADER, msg, footer, implicit_assert, mut pae_buf)
+        ed25519_sign(sk.seed_array(), pae_buf.view_of())
+    }
+
+    let raw_len: u64 = msg.len + 64u64
+    if msg.len <= 2048u64 {
+        let body: [u8; 2112] = [0u8; 2112]
+        for i in 0u64..msg.len { body[i] = msg[i] }
+        for i in 0u64..64u64 { body[msg.len + i] = sig[i] }
+        return assemble_token_string(V4_PUBLIC_HEADER, body[0u64..raw_len], footer)?
+    }
+
+    let body_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw_len)
+    body_buf.push_bytes(msg)
+    body_buf.push_bytes(sig)
+    assemble_token_string(V4_PUBLIC_HEADER, body_buf.view_of(), footer)?
+}
+
+/// Verifies a parsed `v4.public` `UntrustedToken`.
+pub fn v4_public_verify(
+    pk: AsymmetricPublicKey,
+    token: UntrustedToken,
+    expected_footer: Option<[u8]>,
+    implicit_assert: [u8],
+) -> TrustedToken fails { PasetoError } {
+    if pk.version() != .V4 { fail .Key }
+    if token.version() != .V4 || token.purpose() != .Public { fail .TokenFormat }
+    validate_footer(token.untrusted_footer(), expected_footer)?
+
+    let sm: [u8] = token.untrusted_message()
+    if sm.len <= 64u64 { fail .TokenFormat }
+    let m: [u8] = sm[0u64..sm.len - 64u64]
+    let sig: [u8] = sm[sm.len - 64u64..sm.len]
+    let foot: [u8] = token.untrusted_footer()
+
+    let m2_len: u64 = pae4_len(10u64, m.len, foot.len, implicit_assert.len)
+    let ok: bool = if m2_len <= 4096u64 {
+        let pae_stack: [u8; 4096] = [0u8; 4096]
+        let n: u64 = pae4_into(V4_PUBLIC_HEADER, m, foot, implicit_assert, mut pae_stack)?
+        ed25519_verify(pk.to_array(), pae_stack[0u64..n], sig)
+    } else {
+        let pae_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(m2_len)
+        pae4_push(V4_PUBLIC_HEADER, m, foot, implicit_assert, mut pae_buf)
+        ed25519_verify(pk.to_array(), pae_buf.view_of(), sig)
+    }
+    if !ok { fail .TokenValidation }
+    trusted_from_parts(V4_PUBLIC_HEADER, m, foot, implicit_assert)?
+}
+
+/// Parses and verifies a `v4.public` token string in one step.
+pub fn v4_public_verify_str(
+    pk: AsymmetricPublicKey,
+    token: str,
+    expected_footer: Option<[u8]>,
+    implicit_assert: [u8],
+) -> TrustedToken fails { PasetoError } {
+    let ut: UntrustedToken = UntrustedToken.parse_v4_public(token)?
+    v4_public_verify(pk, ut, expected_footer, implicit_assert)?
+}

@@ -1,0 +1,171 @@
+/// Official PASETO v2 test vectors (`2-E-1`..`2-E-9`, `2-S-1`..`2-S-3`,
+/// `2-F-1`..`2-F-3`), PAE specification vectors, and HChaCha20 draft vector.
+namespace paseto;
+
+priv fn hex24(h: str) -> [u8; 24] {
+    let v: Vec<u8> = hex_to_bytes(h)
+    let a: [u8; 24] = [0u8; 24]
+    for i in 0u64..24u64 { a[i] = v[i] }
+    a
+}
+
+priv fn hex16(h: str) -> [u8; 16] {
+    let v: Vec<u8> = hex_to_bytes(h)
+    let a: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { a[i] = v[i] }
+    a
+}
+
+priv fn check_v2_local_vec(
+    key_hex: str,
+    nonce_hex: str,
+    msg: str,
+    footer: str,
+    expected_token: str,
+) {
+    let sk: SymmetricKey = SymmetricKey.v2(hex32(key_hex)) ?? SymmetricKey.from_array(.V2, [0u8; 32])
+    let nonce: [u8; 24] = hex24(nonce_hex)
+    let tok: str = v2_local_encrypt_with_nonce(sk, nonce, msg, footer) ?? ""
+    assert tok == expected_token
+
+    let ut: UntrustedToken = UntrustedToken.parse_v2_local(expected_token) ?? {
+        assert false
+        return ()
+    }
+    let exp_f: Option<[u8]> = if footer.is_empty() { .None } else { .Some(footer) }
+    let trusted: TrustedToken = v2_local_decrypt(sk, ut, exp_f) ?? {
+        assert false
+        return ()
+    }
+    assert trusted.header() == V2_LOCAL_HEADER
+    assert trusted.payload() == msg
+    let fb: [u8] = footer
+    assert ct_eq(trusted.footer(), fb)
+    assert trusted.implicit_assert().len == 0u64
+}
+
+priv fn check_v2_public_vec(
+    sk_hex: str,
+    pk_hex: str,
+    msg: str,
+    footer: str,
+    expected_token: str,
+) {
+    let sk: AsymmetricSecretKey = AsymmetricSecretKey.v2(hex64(sk_hex)) ?? {
+        assert false
+        return ()
+    }
+    let pk: AsymmetricPublicKey = AsymmetricPublicKey.v2(hex32(pk_hex)) ?? {
+        assert false
+        return ()
+    }
+    let tok: str = v2_public_sign(sk, msg, footer) ?? ""
+    assert tok == expected_token
+
+    let ut: UntrustedToken = UntrustedToken.parse_v2_public(expected_token) ?? {
+        assert false
+        return ()
+    }
+    let exp_f: Option<[u8]> = if footer.is_empty() { .None } else { .Some(footer) }
+    let trusted: TrustedToken = v2_public_verify(pk, ut, exp_f) ?? {
+        assert false
+        return ()
+    }
+    assert trusted.header() == V2_PUBLIC_HEADER
+    assert trusted.payload() == msg
+    let fb: [u8] = footer
+    assert ct_eq(trusted.footer(), fb)
+    assert trusted.implicit_assert().len == 0u64
+}
+
+priv const V2_ZERO_NONCE: str = "000000000000000000000000000000000000000000000000"
+priv const V2_NONCE_1: str = "45742c976d684ff84ebdc0de59809a97cda2f64c84fda19b"
+priv const V2_SIGNED_MSG: str = "{\"data\":\"this is a signed message\",\"exp\":\"2019-01-01T00:00:00+00:00\"}"
+priv const V2_SECRET_MSG: str = "{\"data\":\"this is a secret message\",\"exp\":\"2019-01-01T00:00:00+00:00\"}"
+
+test "hchacha20_draft_irtf_cfrg_vector" {
+    let key: [u8; 32] = hex32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let nonce16: [u8; 16] = hex16("000000090000004a0000000031415927")
+    let want: [u8; 32] = hex32("82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc")
+    let got: [u8; 32] = hchacha20(key, nonce16)
+    assert ct_eq_fixed(got, want)
+}
+
+test "pae_official_spec_vectors" {
+    assert le64(0u64) == [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert le64(10u64) == [10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    // MSB cleared
+    assert le64(0xffff_ffff_ffff_ffffu64) == [255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 127u8]
+
+    let empty_list: Vec<Vec<u8>> = []
+    assert std.enc.hex_str(pae(empty_list).view_of()) == "0000000000000000"
+
+    let one_empty: Vec<Vec<u8>> = [[]]
+    assert std.enc.hex_str(pae(one_empty).view_of()) == "01000000000000000000000000000000"
+
+    let two_empty: Vec<Vec<u8>> = [[], []]
+    assert std.enc.hex_str(pae(two_empty).view_of()) == "020000000000000000000000000000000000000000000000"
+
+    let paragon: Vec<Vec<u8>> = [std.bytes.of_str("Paragon")]
+    assert std.enc.hex_str(pae(paragon).view_of()) == "0100000000000000070000000000000050617261676f6e"
+
+    let pi: Vec<Vec<u8>> = [std.bytes.of_str("Paragon"), std.bytes.of_str("Initiative")]
+    assert std.enc.hex_str(pae(pi).view_of())
+        == "0200000000000000070000000000000050617261676f6e0a00000000000000496e6974696174697665"
+
+    let combined: Vec<u8> = hex_to_bytes("50617261676f6e0a00000000000000496e6974696174697665")
+    let one_combined: Vec<Vec<u8>> = [move combined]
+    assert std.enc.hex_str(pae(one_combined).view_of())
+        == "0100000000000000190000000000000050617261676f6e0a00000000000000496e6974696174697665"
+}
+
+test "v2_local_official_vectors_2e1_to_2e9" {
+    check_v2_local_vec(V4_VEC_KEY, V2_ZERO_NONCE, V2_SIGNED_MSG, "",
+        "v2.local.97TTOvgwIxNGvV80XKiGZg_kD3tsXM_-qB4dZGHOeN1cTkgQ4PnW8888l802W8d9AvEGnoNBY3BnqHORy8a5cC8aKpbA0En8XELw2yDk2f1sVODyfnDbi6rEGMY3pSfCbLWMM2oHJxvlEl2XbQ")
+    check_v2_local_vec(V4_VEC_KEY, V2_ZERO_NONCE, V2_SECRET_MSG, "",
+        "v2.local.CH50H-HM5tzdK4kOmQ8KbIvrzJfjYUGuu5Vy9ARSFHy9owVDMYg3-8rwtJZQjN9ABHb2njzFkvpr5cOYuRyt7CRXnHt42L5yZ7siD-4l-FoNsC7J2OlvLlIwlG06mzQVunrFNb7Z3_CHM0PK5w")
+    check_v2_local_vec(V4_VEC_KEY, V2_NONCE_1, V2_SIGNED_MSG, "",
+        "v2.local.5K4SCXNhItIhyNuVIZcwrdtaDKiyF81-eWHScuE0idiVqCo72bbjo07W05mqQkhLZdVbxEa5I_u5sgVk1QLkcWEcOSlLHwNpCkvmGGlbCdNExn6Qclw3qTKIIl5-O5xRBN076fSDPo5xUCPpBA")
+    check_v2_local_vec(V4_VEC_KEY, V2_NONCE_1, V2_SECRET_MSG, "",
+        "v2.local.pvFdDeNtXxknVPsbBCZF6MGedVhPm40SneExdClOxa9HNR8wFv7cu1cB0B4WxDdT6oUc2toyLR6jA6sc-EUM5ll1EkeY47yYk6q8m1RCpqTIzUrIu3B6h232h62DPbIxtjGvNRAwsLK7LcV8oQ")
+    check_v2_local_vec(V4_VEC_KEY, V2_NONCE_1, V2_SIGNED_MSG, V4_KID_FOOTER,
+        "v2.local.5K4SCXNhItIhyNuVIZcwrdtaDKiyF81-eWHScuE0idiVqCo72bbjo07W05mqQkhLZdVbxEa5I_u5sgVk1QLkcWEcOSlLHwNpCkvmGGlbCdNExn6Qclw3qTKIIl5-zSLIrxZqOLwcFLYbVK1SrQ.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+    check_v2_local_vec(V4_VEC_KEY, V2_NONCE_1, V2_SECRET_MSG, V4_KID_FOOTER,
+        "v2.local.pvFdDeNtXxknVPsbBCZF6MGedVhPm40SneExdClOxa9HNR8wFv7cu1cB0B4WxDdT6oUc2toyLR6jA6sc-EUM5ll1EkeY47yYk6q8m1RCpqTIzUrIu3B6h232h62DnMXKdHn_Smp6L_NfaEnZ-A.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+    check_v2_local_vec(V4_VEC_KEY, V2_NONCE_1, V2_SECRET_MSG, "arbitrary-string-that-isn't-json",
+        "v2.local.pvFdDeNtXxknVPsbBCZF6MGedVhPm40SneExdClOxa9HNR8wFv7cu1cB0B4WxDdT6oUc2toyLR6jA6sc-EUM5ll1EkeY47yYk6q8m1RCpqTIzUrIu3B6h232h62DoOJbyKBGPZG50XDZ6mbPtw.YXJiaXRyYXJ5LXN0cmluZy10aGF0LWlzbid0LWpzb24")
+}
+
+test "v2_public_official_vectors_2s1_to_2s3_and_failures" {
+    check_v2_public_vec(V4_VEC_SK, V4_VEC_PK, V2_SIGNED_MSG, "",
+        "v2.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAxOS0wMS0wMVQwMDowMDowMCswMDowMCJ9HQr8URrGntTu7Dz9J2IF23d1M7-9lH9xiqdGyJNvzp4angPW5Esc7C5huy_M8I8_DjJK2ZXC2SUYuOFM-Q_5Cw")
+    check_v2_public_vec(V4_VEC_SK, V4_VEC_PK, V2_SIGNED_MSG, V4_KID_FOOTER,
+        "v2.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAxOS0wMS0wMVQwMDowMDowMCswMDowMCJ9flsZsx_gYCR0N_Ec2QxJFFpvQAs7h9HtKwbVK2n1MJ3Rz-hwe8KUqjnd8FAnIJZ601tp7lGkguU63oGbomhoBw.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+
+    // 2-F-1, 2-F-2, 2-F-3
+    assert (try UntrustedToken.parse_v2_public("v2.local.pN9Y9kTFKnCskKr7B13IoceBabSTMS0LkUg3SeAqONg6EJsq9h-CLWdWaA_rMZX4MhGsOQn5I0EsIgYeOA2NPJZU0uulsahH-k871PBq.YXJiaXRyYXJ5LXN0cmluZy10aGF0LWlzbid0LWpzb24")) == .Err(.TokenFormat)
+    assert (try UntrustedToken.parse_v2_local("v2.public.eyJpbnZhbGlkIjoidGhpcyBzaG91bGQgbmV2ZXIgZGVjb2RlIn1kgrdAMxcO3wFKXJrLa1cq-DB6V_b25KQ1hV_jpOS-uYBmsg8EMS4j6kl2g83iRsh73knLGr7Ik1AEOvUgyw0P.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")) == .Err(.TokenFormat)
+    assert (try UntrustedToken.parse_v2_local("v1.local.vXWMCh8nxf_RMqrLREJVOWyu01yRzb-miB6mkG1zQ8LS4_W5nQdTOpexZq482ReJ0sv5uFfAWRGpJaONiMqFaAAo-dsbWG2vo63xUmwFGxHNhu9plfFav2SaGDERFGn7IQ20gNQl87eOLaxf2GDsWdfu5hrFaQ.YXJiaXRyYXJ5LXN0cmluZy10aGF0LWlzbid0LWpzb24")) == .Err(.TokenFormat)
+
+    // Large payload (> 2048B) heap fallback path for v2.local & v2.public
+    let sk: SymmetricKey = SymmetricKey.v2(hex32(V4_VEC_KEY))?
+    let ask: AsymmetricSecretKey = AsymmetricSecretKey.v2(hex64(V4_VEC_SK))?
+    let apk: AsymmetricPublicKey = AsymmetricPublicKey.v2(hex32(V4_VEC_PK))?
+    let big_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4200u64)
+    big_b.push_str("{\"x\":\"")
+    for _ in 0u64..4100u64 { big_b.push_byte('Z') }
+    big_b.push_str("\"}")
+    let big_msg: str = big_b.to_str()?
+
+    let tl: str = v2_local_encrypt_with_nonce(sk, hex24(V2_NONCE_1), big_msg, b"f2")?
+    let dl: TrustedToken = v2_local_decrypt_str(sk, tl, .Some(b"f2"))?
+    assert dl.payload() == big_msg
+
+    let tp: str = v2_public_sign(ask, big_msg, b"f2")?
+    let vp: TrustedToken = v2_public_verify_str(apk, tp, .Some(b"f2"))?
+    assert vp.payload() == big_msg
+
+    // Wrong-version key rejection
+    let v4_sk: SymmetricKey = SymmetricKey.v4(hex32(V4_VEC_KEY))?
+    assert (try v2_local_decrypt_str(v4_sk, tl, .Some(b"f2"))) == .Err(.Key)
+}

@@ -1,0 +1,253 @@
+/// Version-tagged symmetric and asymmetric keys for PASETO v4 and v2.
+/// Secret material is stored in fixed stack arrays and supports explicit
+/// DSE-proof zeroization.
+namespace paseto;
+
+/// 32-byte symmetric key for `.local` tokens (`V2` or `V4`).
+pub struct SymmetricKey {
+    priv ver: Version,
+    priv raw: [u8; 32],
+}
+
+/// 32-byte Ed25519 public key for `.public` tokens (`V2` or `V4`).
+@derive(Copy)
+pub struct AsymmetricPublicKey {
+    priv ver: Version,
+    priv raw: [u8; 32],
+}
+
+/// 64-byte Ed25519 secret key (`seed[0..32] || public_key[32..64]`) for `.public`
+/// tokens (`V2` or `V4`).
+pub struct AsymmetricSecretKey {
+    priv ver: Version,
+    priv raw: [u8; 64],
+}
+
+/// Matching Ed25519 public and secret key pair for `.public` tokens.
+pub struct AsymmetricKeyPair {
+    pub public_key: AsymmetricPublicKey,
+    pub secret_key: AsymmetricSecretKey,
+}
+
+priv fn copy_32(src: [u8]) -> [u8; 32] requires src.len == 32u64 {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 {
+        out[i] = src[i]
+    }
+    out
+}
+
+priv fn copy_64(src: [u8]) -> [u8; 64] requires src.len == 64u64 {
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0u64..64u64 {
+        out[i] = src[i]
+    }
+    out
+}
+
+priv fn is_all_zero_32(xs: [u8]) -> bool requires xs.len == 32u64 {
+    let acc: u8 = 0u8
+    for i in 0u64..32u64 {
+        acc = (acc | xs[i]).black_box()
+    }
+    std.crypto.ct_is_zero_u64(acc.to_u64()) == 1u64
+}
+
+/// Constructs a `SymmetricKey` for `version` from a 32-byte slice.
+pub fn SymmetricKey.from_bytes(version: Version, bytes: [u8]) -> SymmetricKey fails { PasetoError } {
+    if bytes.len != 32u64 { fail .Key }
+    SymmetricKey { ver: version, raw: copy_32(bytes) }
+}
+
+/// Constructs a `SymmetricKey` for `version` from a fixed 32-byte array.
+@inline
+pub fn SymmetricKey.from_array(version: Version, bytes: [u8; 32]) -> SymmetricKey {
+    SymmetricKey { ver: version, raw: bytes }
+}
+
+/// Shorthand for `SymmetricKey.from_bytes(.V4, bytes)`.
+@inline
+pub fn SymmetricKey.v4(bytes: [u8]) -> SymmetricKey fails { PasetoError } {
+    SymmetricKey.from_bytes(.V4, bytes)?
+}
+
+/// Shorthand for `SymmetricKey.from_bytes(.V2, bytes)`.
+@inline
+pub fn SymmetricKey.v2(bytes: [u8]) -> SymmetricKey fails { PasetoError } {
+    SymmetricKey.from_bytes(.V2, bytes)?
+}
+
+/// Returns the protocol version bound to this symmetric key.
+@inline
+pub fn SymmetricKey.version(k: SymmetricKey) -> Version {
+    k.ver
+}
+
+/// Borrows the raw 32-byte key material.
+@inline
+pub fn SymmetricKey.as_bytes(k: SymmetricKey) -> [u8] {
+    k.raw
+}
+
+/// Copies the raw 32-byte key array.
+@inline
+pub fn SymmetricKey.to_array(k: SymmetricKey) -> [u8; 32] {
+    k.raw
+}
+
+/// Constant-time equality checking both version and key material.
+pub fn SymmetricKey.ct_eq(a: SymmetricKey, b: SymmetricKey) -> bool {
+    a.ver == b.ver && ct_eq_fixed(a.raw, b.raw)
+}
+
+impl std.Eq for SymmetricKey {
+    fn eq(a: SymmetricKey, b: SymmetricKey) -> bool {
+        SymmetricKey.ct_eq(a, b)
+    }
+}
+
+/// Explicitly wipes the key bytes in memory.
+pub fn SymmetricKey.zeroize(mut k: SymmetricKey) {
+    std.mem.volatile_zero(mut k.raw)
+}
+
+/// Constructs an `AsymmetricPublicKey` for `version` from a 32-byte slice.
+pub fn AsymmetricPublicKey.from_bytes(version: Version, bytes: [u8]) -> AsymmetricPublicKey fails { PasetoError } {
+    if bytes.len != 32u64 { fail .Key }
+    AsymmetricPublicKey { ver: version, raw: copy_32(bytes) }
+}
+
+/// Constructs an `AsymmetricPublicKey` for `version` from a fixed 32-byte array.
+@inline
+pub fn AsymmetricPublicKey.from_array(version: Version, bytes: [u8; 32]) -> AsymmetricPublicKey {
+    AsymmetricPublicKey { ver: version, raw: bytes }
+}
+
+/// Shorthand for `AsymmetricPublicKey.from_bytes(.V4, bytes)`.
+@inline
+pub fn AsymmetricPublicKey.v4(bytes: [u8]) -> AsymmetricPublicKey fails { PasetoError } {
+    AsymmetricPublicKey.from_bytes(.V4, bytes)?
+}
+
+/// Shorthand for `AsymmetricPublicKey.from_bytes(.V2, bytes)`.
+@inline
+pub fn AsymmetricPublicKey.v2(bytes: [u8]) -> AsymmetricPublicKey fails { PasetoError } {
+    AsymmetricPublicKey.from_bytes(.V2, bytes)?
+}
+
+/// Extracts the public key portion (`bytes[32..64]`) from an `AsymmetricSecretKey`.
+pub fn AsymmetricPublicKey.from_secret(sk: AsymmetricSecretKey) -> AsymmetricPublicKey {
+    AsymmetricPublicKey { ver: sk.ver, raw: copy_32(sk.raw[32u64..64u64]) }
+}
+
+/// Returns the protocol version bound to this public key.
+@inline
+pub fn AsymmetricPublicKey.version(k: AsymmetricPublicKey) -> Version {
+    k.ver
+}
+
+/// Borrows the raw 32-byte Ed25519 public key.
+@inline
+pub fn AsymmetricPublicKey.as_bytes(k: AsymmetricPublicKey) -> [u8] {
+    k.raw
+}
+
+/// Copies the raw 32-byte public key array.
+@inline
+pub fn AsymmetricPublicKey.to_array(k: AsymmetricPublicKey) -> [u8; 32] {
+    k.raw
+}
+
+/// Constant-time equality checking both version and public key bytes.
+pub fn AsymmetricPublicKey.ct_eq(a: AsymmetricPublicKey, b: AsymmetricPublicKey) -> bool {
+    a.ver == b.ver && ct_eq_fixed(a.raw, b.raw)
+}
+
+impl std.Eq for AsymmetricPublicKey {
+    fn eq(a: AsymmetricPublicKey, b: AsymmetricPublicKey) -> bool {
+        AsymmetricPublicKey.ct_eq(a, b)
+    }
+}
+
+/// Constructs an `AsymmetricSecretKey` for `version` from a 64-byte `seed || pk`
+/// slice, verifying that the seed is non-zero and derives `pk` (matching `pasetors`).
+pub fn AsymmetricSecretKey.from_bytes(version: Version, bytes: [u8]) -> AsymmetricSecretKey fails { PasetoError } {
+    if bytes.len != 64u64 { fail .Key }
+    let seed_slice: [u8] = bytes[0u64..32u64]
+    if is_all_zero_32(seed_slice) { fail .Key }
+    let derived_pk: [u8; 32] = std.crypto.ed25519_public_slice(seed_slice)
+    if !ct_eq_fixed(derived_pk, bytes[32u64..64u64]) { fail .Key }
+    AsymmetricSecretKey { ver: version, raw: copy_64(bytes) }
+}
+
+/// Derives an `AsymmetricSecretKey` for `version` from a non-zero 32-byte Ed25519 seed.
+pub fn AsymmetricSecretKey.from_seed(version: Version, seed: [u8]) -> AsymmetricSecretKey fails { PasetoError } {
+    if seed.len != 32u64 { fail .Key }
+    if is_all_zero_32(seed) { fail .Key }
+    let pk: [u8; 32] = std.crypto.ed25519_public_slice(seed)
+    let raw: [u8; 64] = [0u8; 64]
+    for i in 0u64..32u64 {
+        raw[i] = seed[i]
+        raw[32u64 + i] = pk[i]
+    }
+    AsymmetricSecretKey { ver: version, raw }
+}
+
+/// Shorthand for `AsymmetricSecretKey.from_bytes(.V4, bytes)`.
+@inline
+pub fn AsymmetricSecretKey.v4(bytes: [u8]) -> AsymmetricSecretKey fails { PasetoError } {
+    AsymmetricSecretKey.from_bytes(.V4, bytes)?
+}
+
+/// Shorthand for `AsymmetricSecretKey.from_bytes(.V2, bytes)`.
+@inline
+pub fn AsymmetricSecretKey.v2(bytes: [u8]) -> AsymmetricSecretKey fails { PasetoError } {
+    AsymmetricSecretKey.from_bytes(.V2, bytes)?
+}
+
+/// Returns the protocol version bound to this secret key.
+@inline
+pub fn AsymmetricSecretKey.version(k: AsymmetricSecretKey) -> Version {
+    k.ver
+}
+
+/// Borrows the raw 64-byte `seed || public_key` material.
+@inline
+pub fn AsymmetricSecretKey.as_bytes(k: AsymmetricSecretKey) -> [u8] {
+    k.raw
+}
+
+/// Copies the 32-byte secret seed prefix.
+@inline
+pub fn AsymmetricSecretKey.seed_array(k: AsymmetricSecretKey) -> [u8; 32] {
+    copy_32(k.raw[0u64..32u64])
+}
+
+/// Extracts the matching `AsymmetricPublicKey`.
+@inline
+pub fn AsymmetricSecretKey.public_key(k: AsymmetricSecretKey) -> AsymmetricPublicKey {
+    AsymmetricPublicKey.from_secret(k)
+}
+
+/// Constant-time equality checking both version and key material.
+pub fn AsymmetricSecretKey.ct_eq(a: AsymmetricSecretKey, b: AsymmetricSecretKey) -> bool {
+    a.ver == b.ver && ct_eq_fixed(a.raw, b.raw)
+}
+
+impl std.Eq for AsymmetricSecretKey {
+    fn eq(a: AsymmetricSecretKey, b: AsymmetricSecretKey) -> bool {
+        AsymmetricSecretKey.ct_eq(a, b)
+    }
+}
+
+/// Explicitly wipes the secret key bytes in memory.
+pub fn AsymmetricSecretKey.zeroize(mut k: AsymmetricSecretKey) {
+    std.mem.volatile_zero(mut k.raw)
+}
+
+/// Derives an `AsymmetricKeyPair` for `version` from a 32-byte Ed25519 seed.
+pub fn AsymmetricKeyPair.from_seed(version: Version, seed: [u8]) -> AsymmetricKeyPair fails { PasetoError } {
+    let secret_key: AsymmetricSecretKey = AsymmetricSecretKey.from_seed(version, seed)?
+    let public_key: AsymmetricPublicKey = secret_key.public_key()
+    AsymmetricKeyPair { public_key, secret_key }
+}

@@ -1,0 +1,7 @@
+_upstream/
+build/
+target/
+.blood/
+.blood-db/
+.pkg-cache/
+*.tmp

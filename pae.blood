@@ -1,0 +1,184 @@
+/// Pre-Authentication Encoding (PAE) with LE64 framing per the PASETO
+/// specification. Provides zero-allocation fixed-arity writers, streaming
+/// BLAKE2b MAC absorption, and general N-piece encoding.
+namespace paseto;
+
+/// Encodes `n` as an 8-byte little-endian unsigned integer with its most
+/// significant bit cleared (`out[7] &= 0x7f`) per the PASETO PAE specification.
+@inline
+@overflow(wrap)
+pub fn le64(n: u64) -> [u8; 8] {
+    let out: [u8; 8] = [
+        (n & 0xffu64).to_u8(),
+        ((n >> 8u64) & 0xffu64).to_u8(),
+        ((n >> 16u64) & 0xffu64).to_u8(),
+        ((n >> 24u64) & 0xffu64).to_u8(),
+        ((n >> 32u64) & 0xffu64).to_u8(),
+        ((n >> 40u64) & 0xffu64).to_u8(),
+        ((n >> 48u64) & 0xffu64).to_u8(),
+        ((n >> 56u64) & 0x7fu64).to_u8(),
+    ]
+    out
+}
+
+/// Writes `le64(n)` into `out[pos..pos + 8]`.
+@inline
+@overflow(wrap)
+priv fn write_le64(mut out: [u8], pos: u64, n: u64) requires pos + 8u64 <= out.len {
+    out[pos] = (n & 0xffu64).to_u8()
+    out[pos + 1u64] = ((n >> 8u64) & 0xffu64).to_u8()
+    out[pos + 2u64] = ((n >> 16u64) & 0xffu64).to_u8()
+    out[pos + 3u64] = ((n >> 24u64) & 0xffu64).to_u8()
+    out[pos + 4u64] = ((n >> 32u64) & 0xffu64).to_u8()
+    out[pos + 5u64] = ((n >> 40u64) & 0xffu64).to_u8()
+    out[pos + 6u64] = ((n >> 48u64) & 0xffu64).to_u8()
+    out[pos + 7u64] = ((n >> 56u64) & 0x7fu64).to_u8()
+}
+
+/// Copies `src` into `dst[pos..pos + src.len]` and returns `pos + src.len`.
+@inline
+priv fn copy_slice_at(mut dst: [u8], pos: u64, src: [u8]) -> u64 requires pos + src.len <= dst.len {
+    let i: u64 = 0u64
+    while i < src.len {
+        dst[pos + i] = src[i]
+        i += 1u64
+    }
+    pos + src.len
+}
+
+/// Computes the exact PAE byte length for 3 pieces.
+@inline
+pub fn pae3_len(a_len: u64, b_len: u64, c_len: u64) -> u64 {
+    32u64 + a_len + b_len + c_len
+}
+
+/// Computes the exact PAE byte length for 4 pieces.
+@inline
+pub fn pae4_len(a_len: u64, b_len: u64, c_len: u64, d_len: u64) -> u64 {
+    40u64 + a_len + b_len + c_len + d_len
+}
+
+/// Computes the exact PAE byte length for 5 pieces.
+@inline
+pub fn pae5_len(a_len: u64, b_len: u64, c_len: u64, d_len: u64, e_len: u64) -> u64 {
+    48u64 + a_len + b_len + c_len + d_len + e_len
+}
+
+/// Writes 3-piece PAE directly into `out` with zero heap allocation.
+pub fn pae3_into(a: [u8], b: [u8], c: [u8], mut out: [u8]) -> u64 fails { PasetoError } {
+    let need: u64 = pae3_len(a.len, b.len, c.len)
+    if out.len < need { fail .BufferTooSmall }
+    write_le64(mut out, 0u64, 3u64)
+    write_le64(mut out, 8u64, a.len)
+    let p: u64 = copy_slice_at(mut out, 16u64, a)
+    write_le64(mut out, p, b.len)
+    p = copy_slice_at(mut out, p + 8u64, b)
+    write_le64(mut out, p, c.len)
+    p = copy_slice_at(mut out, p + 8u64, c)
+    p
+}
+
+/// Writes 4-piece PAE directly into `out` with zero heap allocation.
+pub fn pae4_into(a: [u8], b: [u8], c: [u8], d: [u8], mut out: [u8]) -> u64 fails { PasetoError } {
+    let need: u64 = pae4_len(a.len, b.len, c.len, d.len)
+    if out.len < need { fail .BufferTooSmall }
+    write_le64(mut out, 0u64, 4u64)
+    write_le64(mut out, 8u64, a.len)
+    let p: u64 = copy_slice_at(mut out, 16u64, a)
+    write_le64(mut out, p, b.len)
+    p = copy_slice_at(mut out, p + 8u64, b)
+    write_le64(mut out, p, c.len)
+    p = copy_slice_at(mut out, p + 8u64, c)
+    write_le64(mut out, p, d.len)
+    p = copy_slice_at(mut out, p + 8u64, d)
+    p
+}
+
+/// Writes 5-piece PAE directly into `out` with zero heap allocation.
+pub fn pae5_into(a: [u8], b: [u8], c: [u8], d: [u8], e: [u8], mut out: [u8]) -> u64 fails { PasetoError } {
+    let need: u64 = pae5_len(a.len, b.len, c.len, d.len, e.len)
+    if out.len < need { fail .BufferTooSmall }
+    write_le64(mut out, 0u64, 5u64)
+    write_le64(mut out, 8u64, a.len)
+    let p: u64 = copy_slice_at(mut out, 16u64, a)
+    write_le64(mut out, p, b.len)
+    p = copy_slice_at(mut out, p + 8u64, b)
+    write_le64(mut out, p, c.len)
+    p = copy_slice_at(mut out, p + 8u64, c)
+    write_le64(mut out, p, d.len)
+    p = copy_slice_at(mut out, p + 8u64, d)
+    write_le64(mut out, p, e.len)
+    p = copy_slice_at(mut out, p + 8u64, e)
+    p
+}
+
+/// Appends 3-piece PAE to `out`.
+pub fn pae3_push(a: [u8], b: [u8], c: [u8], mut out: std.bytes.Bytes) {
+    out.push_bytes(le64(3u64))
+    out.push_bytes(le64(a.len))
+    out.push_bytes(a)
+    out.push_bytes(le64(b.len))
+    out.push_bytes(b)
+    out.push_bytes(le64(c.len))
+    out.push_bytes(c)
+}
+
+/// Appends 4-piece PAE to `out`.
+pub fn pae4_push(a: [u8], b: [u8], c: [u8], d: [u8], mut out: std.bytes.Bytes) {
+    out.push_bytes(le64(4u64))
+    out.push_bytes(le64(a.len))
+    out.push_bytes(a)
+    out.push_bytes(le64(b.len))
+    out.push_bytes(b)
+    out.push_bytes(le64(c.len))
+    out.push_bytes(c)
+    out.push_bytes(le64(d.len))
+    out.push_bytes(d)
+}
+
+/// Encodes an arbitrary list of byte slices using PAE.
+pub fn pae(pieces: Vec<Vec<u8>>) -> Vec<u8> {
+    let total: u64 = 8u64
+    for i in 0u64..pieces.len() {
+        total += 8u64 + pieces[i].len()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    out.push_bytes(le64(pieces.len()))
+    for i in 0u64..pieces.len() {
+        let p: [u8] = pieces[i].view_of()
+        out.push_bytes(le64(p.len))
+        out.push_bytes(p)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Streams 5-piece PAE directly into a keyed BLAKE2b MAC with zero heap
+/// allocations and wipes the hasher state before returning.
+pub fn pae5_blake2b_mac_into(
+    key: [u8],
+    a: [u8],
+    b: [u8],
+    c: [u8],
+    d: [u8],
+    e: [u8],
+    mut tag: [u8],
+) fails { PasetoError } {
+    let h: std.crypto.Blake2b = try {
+        std.crypto.Blake2b.new_keyed(key, tag.len)?
+    } catch {
+        std.crypto.Blake2bError.InvalidOutputLength => fail .Encryption,
+        std.crypto.Blake2bError.InvalidKeyLength => fail .Key,
+    }
+    h.update(le64(5u64))
+    h.update(le64(a.len))
+    h.update(a)
+    h.update(le64(b.len))
+    h.update(b)
+    h.update(le64(c.len))
+    h.update(c)
+    h.update(le64(d.len))
+    h.update(d)
+    h.update(le64(e.len))
+    h.update(e)
+    h.finish_into_wipe(mut tag)
+}

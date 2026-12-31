@@ -1,0 +1,283 @@
+/// Official PASERK v4/v2 test vectors, structured `Claims` & `ClaimsValidationRules`
+/// tests, `Footer` DoS/security tests, and `UntrustedToken.inspect` tests.
+namespace paseto;
+
+test "paserk_v4_official_vectors_keys_and_ids" {
+    // k4.local-1..3 + k4.lid-1..3
+    let sk0: SymmetricKey = SymmetricKey.v4(hex32("0000000000000000000000000000000000000000000000000000000000000000"))?
+    assert sk0.to_paserk() == "k4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    assert SymmetricKey.from_paserk(.V4, sk0.to_paserk())?.ct_eq(sk0)
+    assert PaserkId.from_symmetric(sk0)?.to_str() == "k4.lid.bqltbNc4JLUAmc9Xtpok-fBuI0dQN5_m3CD9W_nbh559"
+
+    let sk1: SymmetricKey = SymmetricKey.v4(hex32("707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f"))?
+    assert sk1.to_paserk() == "k4.local.cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8"
+    assert PaserkId.from_symmetric(sk1)?.to_str() == "k4.lid.iVtYQDjr5gEijCSjJC3fQaJm7nCeQSeaty0Jixy8dbsk"
+
+    let sk2: SymmetricKey = SymmetricKey.v4(hex32("707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e90"))?
+    assert sk2.to_paserk() == "k4.local.cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjpA"
+    assert PaserkId.from_symmetric(sk2)?.to_str() == "k4.lid.-v0wjDR1FVxNT2to41Ay1P4_8X6HIxnybX1nZ1a4FCTm"
+
+    // k4.local-fail-1 & fail-2
+    assert (try SymmetricKey.from_paserk(.V4, "k4.local.HFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8")) == .Err(.PaserkParsing)
+    assert (try SymmetricKey.from_paserk(.V4, "k3.local.cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8")) == .Err(.PaserkParsing)
+
+    // k4.public-1..3 + k4.pid-1..3
+    let pk0: AsymmetricPublicKey = AsymmetricPublicKey.v4(hex32("0000000000000000000000000000000000000000000000000000000000000000"))?
+    assert pk0.to_paserk() == "k4.public.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    assert AsymmetricPublicKey.from_paserk(.V4, pk0.to_paserk())?.ct_eq(pk0)
+    assert PaserkId.from_public(pk0)?.to_str() == "k4.pid.S_XQmeEwHbbvRmiyfXfHYpLGjXGzjTRSDoT1YtTakWFE"
+
+    let pk1: AsymmetricPublicKey = AsymmetricPublicKey.v4(hex32("707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f"))?
+    assert pk1.to_paserk() == "k4.public.cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8"
+    assert PaserkId.from_public(pk1)?.to_str() == "k4.pid.9ShR3xc8-qVJ_di0tc9nx0IDIqbatdeM2mqLFBJsKRHs"
+
+    let pk2: AsymmetricPublicKey = AsymmetricPublicKey.v4(hex32("707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e90"))?
+    assert pk2.to_paserk() == "k4.public.cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjpA"
+    assert PaserkId.from_public(pk2)?.to_str() == "k4.pid.-nyvbaTz8U6TQz7OZWW-iB3va31iAxIpUgzUcVQVmW9A"
+
+    // k4.secret-2..3 + k4.sid-2..3 + all-zero seed rejection (matching pasetors 0.9.1)
+    let sec2: AsymmetricSecretKey = AsymmetricSecretKey.v4(hex64("707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f1ce56a48c82ff99162a14bc544612674e5d61fb9317e65d4055780fdbcb4dc35"))?
+    assert sec2.to_paserk() == "k4.secret.cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8c5WpIyC_5kWKhS8VEYSZ05dYfuTF-ZdQFV4D9vLTcNQ"
+    assert AsymmetricSecretKey.from_paserk(.V4, sec2.to_paserk())?.ct_eq(sec2)
+    assert PaserkId.from_secret(sec2)?.to_str() == "k4.sid.gHYyx8y5YzqKEZeYoMDqUOKejdSnY_AWhYZiSCMjR1V5"
+
+    let sec3: AsymmetricSecretKey = AsymmetricSecretKey.v4(hex64("707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e9060fe37571a5d6e7d30b15154ce4a9fb92c70c870848f4ccdf1626588097f73f7"))?
+    assert sec3.to_paserk() == "k4.secret.cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjpBg_jdXGl1ufTCxUVTOSp-5LHDIcISPTM3xYmWICX9z9w"
+    assert PaserkId.from_secret(sec3)?.to_str() == "k4.sid.2_m4h6ZTO3qm_PIpl-eYyAqTbNTgmIPQ85POmUEyZHNd"
+
+    // All-zero seed rejected (matches pasetors test_all_zero_seed_no_panic)
+    assert (try AsymmetricSecretKey.from_paserk(.V4, "k4.secret.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA7aie8zrakLWKjqNAqbw1zZTIVdx3iQ6Y6wEihi1naKQ")) == .Err(.Key)
+    assert (try AsymmetricSecretKey.v4([0u8; 64])) == .Err(.Key)
+}
+
+test "paserk_v2_official_vectors_and_id_parsing" {
+    let sk0: SymmetricKey = SymmetricKey.v2(hex32("0000000000000000000000000000000000000000000000000000000000000000"))?
+    assert PaserkId.from_symmetric(sk0)?.to_str() == "k2.lid.WpgZ4rDluvqGSwOFQfbkxem-i3lRJ92XPPPwHEDm-gtE"
+    let sk1: SymmetricKey = SymmetricKey.v2(hex32(V4_VEC_KEY))?
+    assert PaserkId.from_symmetric(sk1)?.to_str() == "k2.lid.keK316jg65NYOw6BbBHJHeQ7YWpyuHfNRxBVtY3kNoXG"
+
+    let pk0: AsymmetricPublicKey = AsymmetricPublicKey.v2(hex32("0000000000000000000000000000000000000000000000000000000000000000"))?
+    assert PaserkId.from_public(pk0)?.to_str() == "k2.pid.gUztDB_2F1oxWaUa0RYxGYtLw_0TN-g5mw_M7HUMLh7D"
+    let pk1: AsymmetricPublicKey = AsymmetricPublicKey.v2(hex32(V4_VEC_KEY))?
+    assert PaserkId.from_public(pk1)?.to_str() == "k2.pid.4zgEvkSaB64DlcV9ChYZPEqBATLwUsB5zCrlpEOk2wD9"
+
+    let sec2: AsymmetricSecretKey = AsymmetricSecretKey.v2(hex64("707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f1ce56a48c82ff99162a14bc544612674e5d61fb9317e65d4055780fdbcb4dc35"))?
+    assert PaserkId.from_secret(sec2)?.to_str() == "k2.sid.9wfgiRJhydmagHQ9kKOOxQm3OXRTCPxkelCzxw1sJRkV"
+
+    // PaserkId.from_str valid & invalid
+    let parsed: PaserkId = PaserkId.from_str("k4.pid.9ShR3xc8-qVJ_di0tc9nx0IDIqbatdeM2mqLFBJsKRHs")?
+    assert parsed.header() == "k4.pid."
+    assert parsed.identifier() == "9ShR3xc8-qVJ_di0tc9nx0IDIqbatdeM2mqLFBJsKRHs"
+    assert parsed.ct_eq(PaserkId.from_public(AsymmetricPublicKey.v4(hex32(V4_VEC_KEY))?)?)
+
+    assert (try PaserkId.from_str("k4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")) == .Err(.PaserkParsing)
+    assert (try PaserkId.from_str("k4.pid.short")) == .Err(.PaserkParsing)
+    assert (try PaserkId.from_str("k4.pid.9ShR3xc8-qVJ_di0tc9nx0IDIqbatdeM2mqLFBJsKRHs.extra")) == .Err(.PaserkParsing)
+}
+
+test "datetime_rfc3339_strict_paseto_rules" {
+    // Uppercase T and Z required; arbitrary fractional seconds supported; year 9999 supported
+    let d1: PasetoDateTime = parse_paseto_datetime("1970-01-01T00:00:00Z")?
+    assert d1.secs == 0i64 && d1.nanos == 0u32
+    assert format_paseto_datetime(0i64)? == "1970-01-01T00:00:00Z"
+
+    let d2: PasetoDateTime = parse_paseto_datetime("2022-01-01T00:00:00.12345678901234567890+00:00")?
+    assert d2.secs == 1640995200i64 && d2.nanos == 123456789u32
+
+    let d3: PasetoDateTime = parse_paseto_datetime("2022-01-01T02:30:00+02:30")?
+    assert d3.secs == 1640995200i64 && d3.nanos == 0u32
+
+    let d_far: PasetoDateTime = parse_paseto_datetime("9999-12-31T23:59:59Z")?
+    assert format_paseto_datetime(d_far.secs)? == "9999-12-31T23:59:59Z"
+
+    // Lowercase 't', lowercase 'z', space separator, invalid leap day rejected
+    assert (try parse_paseto_datetime("2022-01-01t00:00:00Z")) == .Err(.InvalidClaim)
+    assert (try parse_paseto_datetime("2022-01-01T00:00:00z")) == .Err(.InvalidClaim)
+    assert (try parse_paseto_datetime("2022-01-01 00:00:00Z")) == .Err(.InvalidClaim)
+    assert (try parse_paseto_datetime("2023-02-29T00:00:00Z")) == .Err(.InvalidClaim)
+    assert (try parse_paseto_datetime("2024-02-29T00:00:00Z")).is_ok()
+    assert (try parse_paseto_datetime("2022-01-01T00:00:00.Z")) == .Err(.InvalidClaim)
+}
+
+test "claims_validation_rules_all_registered_and_errors" {
+    let now: i64 = 1_750_000_000i64
+    let c: Claims = Claims.new_at(now)?
+    assert c.contains_claim("iat") && c.contains_claim("nbf") && c.contains_claim("exp")
+    assert (c.get_str("exp") ?? "").len() == 20u64
+    c.issuer("issuer.example")?
+    c.subject("user-42")?
+    c.audience("api.example")?
+    c.token_identifier("jti-001")?
+    c.add_additional_str("role", "admin")?
+    c.add_additional_i64("level", 7i64)?
+    c.add_additional_bool("active", true)?
+
+    // Reject empty registered claims and reserved names in add_additional
+    assert (try c.issuer("")) == .Err(.InvalidClaim)
+    assert (try c.add_additional_str("iss", "x")) == .Err(.InvalidClaim)
+    assert (try c.add_additional_str("exp", "2030-01-01T00:00:00Z")) == .Err(.InvalidClaim)
+
+    let rules: ClaimsValidationRules = ClaimsValidationRules.new()
+    rules.validate_issuer_with("issuer.example")
+    rules.validate_subject_with("user-42")
+    rules.validate_audience_with("api.example")
+    rules.validate_token_identifier_with("jti-001")
+    rules.validate_claims(c, now + 10i64)?
+
+    // Expired
+    assert (try rules.validate_claims(c, now + 3601i64)) == .Err(.ClaimValidation { kind: .Exp })
+    // Not yet valid (nbf)
+    assert (try rules.validate_claims(c, now - 1i64)) == .Err(.ClaimValidation { kind: .Nbf })
+
+    // Mismatched iss/sub/aud/jti
+    let r_bad_iss: ClaimsValidationRules = ClaimsValidationRules.new()
+    r_bad_iss.validate_issuer_with("other")
+    assert (try r_bad_iss.validate_claims(c, now)) == .Err(.ClaimValidation { kind: .Iss })
+
+    let r_bad_sub: ClaimsValidationRules = ClaimsValidationRules.new()
+    r_bad_sub.validate_subject_with("other")
+    assert (try r_bad_sub.validate_claims(c, now)) == .Err(.ClaimValidation { kind: .Sub })
+
+    let r_bad_aud: ClaimsValidationRules = ClaimsValidationRules.new()
+    r_bad_aud.validate_audience_with("other")
+    assert (try r_bad_aud.validate_claims(c, now)) == .Err(.ClaimValidation { kind: .Aud })
+
+    let r_bad_jti: ClaimsValidationRules = ClaimsValidationRules.new()
+    r_bad_jti.validate_token_identifier_with("other")
+    assert (try r_bad_jti.validate_claims(c, now)) == .Err(.ClaimValidation { kind: .Jti })
+
+    // Non-expiring handling
+    c.non_expiring()
+    assert (try rules.validate_claims(c, now)) == .Err(.ClaimValidation { kind: .NoExp })
+    rules.allow_non_expiring()
+    rules.validate_claims(c, now)?
+
+    // Disable valid_at skips missing nbf/iat
+    let minimal: Claims = Claims.empty()
+    minimal.expiration("2099-01-01T00:00:00Z")?
+    let r_no_va: ClaimsValidationRules = ClaimsValidationRules.new()
+    assert (try r_no_va.validate_claims(minimal, now)) == .Err(.ClaimValidation { kind: .NoNbf })
+    r_no_va.disable_valid_at()
+    r_no_va.validate_claims(minimal, now)?
+}
+
+test "claims_json_unique_keys_order_and_depth" {
+    // Insertion order preserved across inserts & remove_claim
+    let c: Claims = Claims.empty()
+    c.add_additional_str("z", "1")?
+    c.add_additional_str("a", "2")?
+    c.add_additional_str("m", "3")?
+    let _ = c.remove_claim("a")
+    c.add_additional_str("b", "4")?
+    let json_s: str = c.to_json_str()
+    assert json_s == "{\"z\":\"1\",\"m\":\"3\",\"b\":\"4\"}"
+    let reparsed: Claims = Claims.from_str(json_s)?
+    assert reparsed.to_json_str() == json_s
+
+    // Duplicate keys rejected at top-level, nested object, and array-of-objects
+    assert (try Claims.from_str("{\"a\":1,\"a\":2}")) == .Err(.ClaimInvalidJson)
+    assert (try Claims.from_str("{\"a\":{\"b\":1,\"b\":2}}")) == .Err(.ClaimInvalidJson)
+    assert (try Claims.from_str("{\"a\":[{\"c\":1,\"c\":2}]}")) == .Err(.ClaimInvalidJson)
+    assert (try Claims.from_str("{\"a\":{\"b\":1},\"c\":{\"b\":1}}")).is_ok()
+    assert (try Claims.from_str("[]")) == .Err(.ClaimInvalidJson)
+
+    // Non-string registered claim rejected
+    assert (try Claims.from_str("{\"exp\":12345}")) == .Err(.InvalidClaim)
+
+    // Excessive nesting depth > 128 rejected
+    let deep: std.bytes.Bytes = std.bytes.Bytes.with_capacity(500u64)
+    deep.push_str("{\"a\":")
+    for _ in 0u64..140u64 { deep.push_byte('[') }
+    deep.push_byte('1')
+    for _ in 0u64..140u64 { deep.push_byte(']') }
+    deep.push_byte('}')
+    assert (try Claims.from_str(deep.to_str()?)) == .Err(.ClaimInvalidJson)
+}
+
+test "footer_guards_inspect_and_high_level_v4_claims_roundtrip" {
+    let kp: AsymmetricKeyPair = AsymmetricKeyPair.from_seed(.V4, hex32("b4cbfb43df4ce210727d953e4a713307fa19bb7d9f85041438d9e11b942a3774"))?
+    let pid: PaserkId = PaserkId.from_public(kp.public_key)?
+
+    let f: Footer = Footer.new()
+    f.key_id(pid)
+    f.add_additional("env", "prod")?
+    // Reserved and disallowed PASERK prefixes blocked
+    assert (try f.add_additional("kid", "x")) == .Err(.InvalidClaim)
+    assert (try f.add_additional("wpk", "x")) == .Err(.InvalidClaim)
+    assert (try f.add_additional("leak", kp.secret_key.to_paserk())) == .Err(.InvalidClaim)
+    assert (try f.add_additional("leak", kp.public_key.to_paserk())) == .Err(.InvalidClaim)
+    let sk: SymmetricKey = SymmetricKey.v4(hex32(V4_VEC_KEY))?
+    assert (try f.add_additional("leak", sk.to_paserk())) == .Err(.InvalidClaim)
+
+    // max_keys and max_len guards
+    let f_lim: Footer = Footer.new()
+    f_lim.max_keys(1u64)
+    assert (try f_lim.parse_str("{\"a\":\"1\",\"b\":\"2\"}")) == .Err(.FooterParsing)
+    let f_len: Footer = Footer.new()
+    f_len.max_len(8u64)
+    assert (try f_len.parse_str("{\"a\":\"12345\"}")) == .Err(.FooterParsing)
+
+    // End-to-end sign -> UntrustedToken.inspect -> verify + claims + Footer.from_trusted
+    let now: i64 = 1_750_000_000i64
+    let claims: Claims = Claims.new_at(now)?
+    claims.issuer("paseto.blood")?
+    claims.add_additional_str("scope", "read")?
+    let footer_json: str = f.to_json_str()
+    let tok: str = v4_public_sign(kp.secret_key, claims.to_json_str(), footer_json, b"ctx-1")?
+
+    let inspected: UntrustedToken = UntrustedToken.inspect(tok)?
+    assert inspected.version() == .V4
+    assert inspected.purpose() == .Public
+    assert ct_eq(inspected.untrusted_footer(), footer_json)
+
+    let rules: ClaimsValidationRules = ClaimsValidationRules.new()
+    rules.validate_issuer_with("paseto.blood")
+    let (trusted, got_claims): (TrustedToken, Claims) = v4_public_verify_claims(
+        kp.public_key, inspected, rules, now + 60i64, .Some(footer_json), b"ctx-1",
+    )?
+    assert (got_claims.get_str("scope") ?? "") == "read"
+    let tf: Footer = Footer.from_trusted(trusted)?
+    assert (tf.get_str("kid") ?? "") == pid.to_str()
+    assert (tf.get_str("env") ?? "") == "prod"
+
+    // Local claims roundtrip
+    let ltok: str = v4_local_encrypt_with_nonce(sk, hex32(V4_NONCE_1), claims.to_json_str(), footer_json, b"ctx-2")?
+    let lut: UntrustedToken = UntrustedToken.inspect(ltok)?
+    assert lut.version() == .V4 && lut.purpose() == .Local
+    let (_, lclaims): (TrustedToken, Claims) = v4_local_decrypt_claims(
+        sk, lut, rules, now + 60i64, .Some(footer_json), b"ctx-2",
+    )?
+    assert (lclaims.get_str("iss") ?? "") == "paseto.blood"
+}
+
+test "untrusted_inspect_all_four_versions_and_key_validation" {
+    let u4l = UntrustedToken.inspect("v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAr68PS4AXe7If_ZgesdkUMvSwscFlAl1pk5HC0e8kApeaqMfGo_7OpBnwJOAbY9V7WU6abu74MmcUE8YWAiaArVI8XJ5hOb_4v9RmDkneN0S92dx0OW4pgy7omxgf3S8c3LlQg")?
+    assert u4l.version() == .V4 && u4l.purpose() == .Local && u4l.header() == V4_LOCAL_HEADER
+
+    let u4p = UntrustedToken.inspect("v4.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAyMi0wMS0wMVQwMDowMDowMCswMDowMCJ9bg_XBBzds8lTZShVlwwKSgeKpLT3yukTw6JUz3W4h_ExsQV-P0V54zemZDcAxFaSeef1QlXEFtkqxT1ciiQEDA")?
+    assert u4p.version() == .V4 && u4p.purpose() == .Public && u4p.untrusted_payload().len == 69u64
+
+    let u2l = UntrustedToken.inspect("v2.local.97TTOvgwIxNGvV80XKiGZg_kD3tsXM_-qB4dZGHOeN1cTkgQ4PnW8888l802W8d9AvEGnoNBY3BnqHORy8a5cC8aKpbA0En8XELw2yDk2f1sVODyfnDbi6rEGMY3pSfCbLWMM2oHJxvlEl2XbQ")?
+    assert u2l.version() == .V2 && u2l.purpose() == .Local && u2l.header() == V2_LOCAL_HEADER
+
+    let u2p = UntrustedToken.inspect("v2.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAxOS0wMS0wMVQwMDowMDowMCswMDowMCJ9HQr8URrGntTu7Dz9J2IF23d1M7-9lH9xiqdGyJNvzp4angPW5Esc7C5huy_M8I8_DjJK2ZXC2SUYuOFM-Q_5Cw")?
+    assert u2p.version() == .V2 && u2p.purpose() == .Public
+
+    // Mismatched Ed25519 public key bytes in AsymmetricSecretKey rejected
+    let bad_sk: [u8; 64] = hex64(V4_VEC_SK)
+    bad_sk[63u64] = bad_sk[63u64] ^ 1u8
+    assert (try AsymmetricSecretKey.v4(bad_sk)) == .Err(.Key)
+    assert (try SymmetricKey.v4([0u8; 31])) == .Err(.Key)
+    assert (try AsymmetricPublicKey.v4([0u8; 33])) == .Err(.Key)
+
+    // Invalid UTF-8 in Claims.from_bytes and v4.local payload
+    let bad_utf8: [u8; 3] = [0xffu8, 0xfeu8, 0xfdu8]
+    assert (try Claims.from_bytes(bad_utf8)) == .Err(.ClaimInvalidUtf8)
+    assert (try Claims.new_expires_in(1_750_000_000i64, -5i64)) == .Err(.InvalidClaim)
+
+    let sk: SymmetricKey = SymmetricKey.v4(hex32(V4_VEC_KEY))?
+    let tok_buf: [u8; 256] = [0u8; 256]
+    let tok_len: u64 = v4_local_encrypt_into(sk, hex32(V4_NONCE_1), bad_utf8, b"", b"", mut tok_buf)?
+    let bad_tok_str: str = std.text.from_utf8_slice(tok_buf[0u64..tok_len])?
+    assert (try v4_local_decrypt_str(sk, bad_tok_str, .None, b"")) == .Err(.PayloadInvalidUtf8)
+}

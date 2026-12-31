@@ -1,0 +1,242 @@
+/// Official PASETO v4 test vectors (`4-E-1`..`4-E-10`, `4-S-1`..`4-S-3`,
+/// `4-F-1`..`4-F-5`) plus tamper, framing, and large-payload regression tests.
+namespace paseto;
+
+priv fn hex_to_bytes(h: str) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(h.len() / 2u64)
+    let _ = out.push_hex_decoded(h) ?? 0u64
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn hex32(h: str) -> [u8; 32] {
+    let v: Vec<u8> = hex_to_bytes(h)
+    let a: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { a[i] = v[i] }
+    a
+}
+
+priv fn hex64(h: str) -> [u8; 64] {
+    let v: Vec<u8> = hex_to_bytes(h)
+    let a: [u8; 64] = [0u8; 64]
+    for i in 0u64..64u64 { a[i] = v[i] }
+    a
+}
+
+priv fn check_v4_local_vec(
+    key_hex: str,
+    nonce_hex: str,
+    msg: str,
+    footer: str,
+    implicit: str,
+    expected_token: str,
+) {
+    let sk: SymmetricKey = SymmetricKey.v4(hex32(key_hex)) ?? SymmetricKey.from_array(.V4, [0u8; 32])
+    let nonce: [u8; 32] = hex32(nonce_hex)
+    let tok: str = v4_local_encrypt_with_nonce(sk, nonce, msg, footer, implicit) ?? ""
+    assert tok == expected_token
+
+    let ut: UntrustedToken = UntrustedToken.parse_v4_local(expected_token) ?? {
+        assert false
+        return ()
+    }
+    let exp_f: Option<[u8]> = if footer.is_empty() { .None } else { .Some(footer) }
+    let trusted: TrustedToken = v4_local_decrypt(sk, ut, exp_f, implicit) ?? {
+        assert false
+        return ()
+    }
+    assert trusted.header() == V4_LOCAL_HEADER
+    assert trusted.payload() == msg
+    let fb: [u8] = footer
+    let ib: [u8] = implicit
+    assert ct_eq(trusted.footer(), fb)
+    assert ct_eq(trusted.implicit_assert(), ib)
+}
+
+priv fn check_v4_public_vec(
+    sk_hex: str,
+    pk_hex: str,
+    msg: str,
+    footer: str,
+    implicit: str,
+    expected_token: str,
+) {
+    let sk: AsymmetricSecretKey = AsymmetricSecretKey.v4(hex64(sk_hex)) ?? {
+        assert false
+        return ()
+    }
+    let pk: AsymmetricPublicKey = AsymmetricPublicKey.v4(hex32(pk_hex)) ?? {
+        assert false
+        return ()
+    }
+    assert sk.public_key().ct_eq(pk)
+
+    let tok: str = v4_public_sign(sk, msg, footer, implicit) ?? ""
+    assert tok == expected_token
+
+    let ut: UntrustedToken = UntrustedToken.parse_v4_public(expected_token) ?? {
+        assert false
+        return ()
+    }
+    let exp_f: Option<[u8]> = if footer.is_empty() { .None } else { .Some(footer) }
+    let trusted: TrustedToken = v4_public_verify(pk, ut, exp_f, implicit) ?? {
+        assert false
+        return ()
+    }
+    assert trusted.header() == V4_PUBLIC_HEADER
+    assert trusted.payload() == msg
+    let fb: [u8] = footer
+    let ib: [u8] = implicit
+    assert ct_eq(trusted.footer(), fb)
+    assert ct_eq(trusted.implicit_assert(), ib)
+}
+
+priv const V4_VEC_KEY: str = "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f"
+priv const V4_ZERO_NONCE: str = "0000000000000000000000000000000000000000000000000000000000000000"
+priv const V4_NONCE_1: str = "df654812bac492663825520ba2f6e67cf5ca5bdc13d4e7507a98cc4c2fcc3ad8"
+priv const V4_VEC_PK: str = "1eb9dbbbbc047c03fd70604e0071f0987e16b28b757225c11f00415d0e20b1a2"
+priv const V4_VEC_SK: str = "b4cbfb43df4ce210727d953e4a713307fa19bb7d9f85041438d9e11b942a37741eb9dbbbbc047c03fd70604e0071f0987e16b28b757225c11f00415d0e20b1a2"
+priv const V4_KID_FOOTER: str = "{\"kid\":\"zVhMiPBP9fRf2snEcT7gFTioeA9COcNy9DfgL1W60haN\"}"
+priv const V4_SECRET_MSG: str = "{\"data\":\"this is a secret message\",\"exp\":\"2022-01-01T00:00:00+00:00\"}"
+priv const V4_HIDDEN_MSG: str = "{\"data\":\"this is a hidden message\",\"exp\":\"2022-01-01T00:00:00+00:00\"}"
+priv const V4_SIGNED_MSG: str = "{\"data\":\"this is a signed message\",\"exp\":\"2022-01-01T00:00:00+00:00\"}"
+
+test "v4_local_official_vectors_4e1_to_4e5" {
+    check_v4_local_vec(V4_VEC_KEY, V4_ZERO_NONCE, V4_SECRET_MSG, "", "",
+        "v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAr68PS4AXe7If_ZgesdkUMvSwscFlAl1pk5HC0e8kApeaqMfGo_7OpBnwJOAbY9V7WU6abu74MmcUE8YWAiaArVI8XJ5hOb_4v9RmDkneN0S92dx0OW4pgy7omxgf3S8c3LlQg")
+    check_v4_local_vec(V4_VEC_KEY, V4_ZERO_NONCE, V4_HIDDEN_MSG, "", "",
+        "v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAr68PS4AXe7If_ZgesdkUMvS2csCgglvpk5HC0e8kApeaqMfGo_7OpBnwJOAbY9V7WU6abu74MmcUE8YWAiaArVI8XIemu9chy3WVKvRBfg6t8wwYHK0ArLxxfZP73W_vfwt5A")
+    check_v4_local_vec(V4_VEC_KEY, V4_NONCE_1, V4_SECRET_MSG, "", "",
+        "v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WkwMsYXw6FSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t6-tyebyWG6Ov7kKvBdkrrAJ837lKP3iDag2hzUPHuMKA")
+    check_v4_local_vec(V4_VEC_KEY, V4_NONCE_1, V4_HIDDEN_MSG, "", "",
+        "v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WiA8rd3wgFSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t4gt6TiLm55vIH8c_lGxxZpE3AWlH4WTR0v45nsWoU3gQ")
+    check_v4_local_vec(V4_VEC_KEY, V4_NONCE_1, V4_SECRET_MSG, V4_KID_FOOTER, "",
+        "v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WkwMsYXw6FSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t4x-RMNXtQNbz7FvFZ_G-lFpk5RG3EOrwDL6CgDqcerSQ.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+}
+
+test "v4_local_official_vectors_4e6_to_4e10" {
+    check_v4_local_vec(V4_VEC_KEY, V4_NONCE_1, V4_HIDDEN_MSG, V4_KID_FOOTER, "",
+        "v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WiA8rd3wgFSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t6pWSA5HX2wjb3P-xLQg5K5feUCX4P2fpVK3ZLWFbMSxQ.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+    check_v4_local_vec(V4_VEC_KEY, V4_NONCE_1, V4_SECRET_MSG, V4_KID_FOOTER, "{\"test-vector\":\"4-E-7\"}",
+        "v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WkwMsYXw6FSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t40KCCWLA7GYL9KFHzKlwY9_RnIfRrMQpueydLEAZGGcA.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+    check_v4_local_vec(V4_VEC_KEY, V4_NONCE_1, V4_HIDDEN_MSG, V4_KID_FOOTER, "{\"test-vector\":\"4-E-8\"}",
+        "v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WiA8rd3wgFSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t5uvqQbMGlLLNYBc7A6_x7oqnpUK5WLvj24eE4DVPDZjw.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+    check_v4_local_vec(V4_VEC_KEY, V4_NONCE_1, V4_HIDDEN_MSG, "arbitrary-string-that-isn't-json", "{\"test-vector\":\"4-E-9\"}",
+        "v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WiA8rd3wgFSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t6tybdlmnMwcDMw0YxA_gFSE_IUWl78aMtOepFYSWYfQA.YXJiaXRyYXJ5LXN0cmluZy10aGF0LWlzbid0LWpzb24")
+    check_v4_local_vec(V4_VEC_KEY, V4_ZERO_NONCE,
+        "{\"data\":\"this is a secret message\",\"exp\":\"2022-01-01T00:00:00.1234567890123456789012345678901234567890+00:00\"}",
+        "", "",
+        "v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAr68PS4AXe7If_ZgesdkUMvSwscFlAl1pk5HC0e8kApeaqMfGo_7OpBnwJOAbY9V7WU6abu74MmcUE8YXQmYC7FN5TiAT7Bou4G1DMqRIzEs0H8QfAlKN-X-j7a7tAcRex7a7GVwDvJ9inDh61wlrJbn_sQUwDVv4Kpk0lvlcj9SJPN48SAsU4WGjDq4")
+}
+
+test "v4_public_official_vectors_4s1_to_4s3" {
+    check_v4_public_vec(V4_VEC_SK, V4_VEC_PK, V4_SIGNED_MSG, "", "",
+        "v4.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAyMi0wMS0wMVQwMDowMDowMCswMDowMCJ9bg_XBBzds8lTZShVlwwKSgeKpLT3yukTw6JUz3W4h_ExsQV-P0V54zemZDcAxFaSeef1QlXEFtkqxT1ciiQEDA")
+    check_v4_public_vec(V4_VEC_SK, V4_VEC_PK, V4_SIGNED_MSG, V4_KID_FOOTER, "",
+        "v4.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAyMi0wMS0wMVQwMDowMDowMCswMDowMCJ9v3Jt8mx_TdM2ceTGoqwrh4yDFn0XsHvvV_D0DtwQxVrJEBMl0F2caAdgnpKlt4p7xBnx1HcO-SPo8FPp214HDw.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+    check_v4_public_vec(V4_VEC_SK, V4_VEC_PK, V4_SIGNED_MSG, V4_KID_FOOTER, "{\"test-vector\":\"4-S-3\"}",
+        "v4.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAyMi0wMS0wMVQwMDowMDowMCswMDowMCJ9NPWciuD3d0o5eXJXG5pJy-DiVEoyPYWs1YSTwWHNJq6DZD3je5gf-0M4JR9ipdUSJbIovzmBECeaWmaqcaP0DQ.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+}
+
+test "v4_official_failure_vectors_4f1_to_4f5" {
+    let sk: SymmetricKey = SymmetricKey.v4(hex32(V4_VEC_KEY))?
+    let pk: AsymmetricPublicKey = AsymmetricPublicKey.v4(hex32(V4_VEC_PK))?
+
+    // 4-F-1: v4.local token passed to v4.public parser/verifier
+    let r1 = try UntrustedToken.parse_v4_public("v4.local.vngXfCISbnKgiP6VWGuOSlYrFYU300fy9ijW33rznDYgxHNPwWluAY2Bgb0z54CUs6aYYkIJ-bOOOmJHPuX_34Agt_IPlNdGDpRdGNnBz2MpWJvB3cttheEc1uyCEYltj7wBQQYX.YXJiaXRyYXJ5LXN0cmluZy10aGF0LWlzbid0LWpzb24")
+    assert r1.is_err()
+
+    // 4-F-2: v4.public token passed to v4.local parser/decryptor
+    let r2 = try UntrustedToken.parse_v4_local("v4.public.eyJpbnZhbGlkIjoidGhpcyBzaG91bGQgbmV2ZXIgZGVjb2RlIn22Sp4gjCaUw0c7EH84ZSm_jN_Qr41MrgLNu5LIBCzUr1pn3Z-Wukg9h3ceplWigpoHaTLcwxj0NsI1vjTh67YB.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+    assert r2.is_err()
+
+    // 4-F-3: v3.local token passed to v4.local parser
+    let r3 = try UntrustedToken.parse_v4_local("v3.local.23e_2PiqpQBPvRFKzB0zHhjmxK3sKo2grFZRRLM-U7L0a8uHxuF9RlVz3Ic6WmdUUWTxCaYycwWV1yM8gKbZB2JhygDMKvHQ7eBf8GtF0r3K0Q_gF1PXOxcOgztak1eD1dPe9rLVMSgR0nHJXeIGYVuVrVoLWQ.YXJiaXRyYXJ5LXN0cmluZy10aGF0LWlzbid0LWpzb24")
+    assert r3.is_err()
+
+    // 4-F-4: non-canonical trailing base64 bits (`Qg` -> `Qh`) must fail with Base64
+    let r4 = try UntrustedToken.parse_v4_local("v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAr68PS4AXe7If_ZgesdkUMvSwscFlAl1pk5HC0e8kApeaqMfGo_7OpBnwJOAbY9V7WU6abu74MmcUE8YWAiaArVI8XJ5hOb_4v9RmDkneN0S92dx0OW4pgy7omxgf3S8c3LlQh")
+    assert r4.is_err()
+    assert r4 == .Err(.Base64)
+
+    // 4-F-5: padded base64 (`==`) must fail with Base64
+    let r5 = try UntrustedToken.parse_v4_local("v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WkwMsYXw6FSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t4x-RMNXtQNbz7FvFZ_G-lFpk5RG3EOrwDL6CgDqcerSQ==.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")
+    assert r5.is_err()
+    assert r5 == .Err(.Base64)
+
+    // Ensure keys are also rejected on cross-verify
+    let ut4 = UntrustedToken.parse_v4_local("v4.local.32VIErrEkmY4JVILovbmfPXKW9wT1OdQepjMTC_MOtjA4kiqw7_tcaOM5GNEcnTxl60WkwMsYXw6FSNb_UdJPXjpzm0KW9ojM5f4O2mRvE2IcweP-PRdoHjd5-RHCiExR1IK6t4x-RMNXtQNbz7FvFZ_G-lFpk5RG3EOrwDL6CgDqcerSQ.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")?
+    let bad_sk: SymmetricKey = SymmetricKey.from_array(.V4, [0u8; 32])
+    assert (try v4_local_decrypt(bad_sk, ut4, .None, b"")) == .Err(.TokenValidation)
+    assert (try v4_local_decrypt(sk, ut4, .Some(b""), b"")) == .Err(.TokenValidation)
+    assert (try v4_local_decrypt(sk, ut4, .Some(V4_KID_FOOTER), b"wrong")) == .Err(.TokenValidation)
+
+    let ut4p = UntrustedToken.parse_v4_public("v4.public.eyJkYXRhIjoidGhpcyBpcyBhIHNpZ25lZCBtZXNzYWdlIiwiZXhwIjoiMjAyMi0wMS0wMVQwMDowMDowMCswMDowMCJ9v3Jt8mx_TdM2ceTGoqwrh4yDFn0XsHvvV_D0DtwQxVrJEBMl0F2caAdgnpKlt4p7xBnx1HcO-SPo8FPp214HDw.eyJraWQiOiJ6VmhNaVBCUDlmUmYyc25FY1Q3Z0ZUaW9lQTlDT2NOeTlEZmdMMVc2MGhhTiJ9")?
+    let bad_pk: AsymmetricPublicKey = AsymmetricPublicKey.from_array(.V4, [0u8; 32])
+    assert (try v4_public_verify(bad_pk, ut4p, .Some(V4_KID_FOOTER), b"")) == .Err(.TokenValidation)
+    assert (try v4_public_verify(pk, ut4p, .Some(V4_KID_FOOTER), b"wrong")) == .Err(.TokenValidation)
+    assert (try v4_public_verify(pk, ut4p, .Some(b"wrong-footer"), b"")) == .Err(.TokenValidation)
+    assert (try v4_public_verify(pk, ut4p, .Some(b""), b"")) == .Err(.TokenValidation)
+}
+
+test "v4_tamper_empty_payload_and_framing_edge_cases" {
+    let sk: SymmetricKey = SymmetricKey.v4(hex32(V4_VEC_KEY))?
+    let ask: AsymmetricSecretKey = AsymmetricSecretKey.v4(hex64(V4_VEC_SK))?
+    let apk: AsymmetricPublicKey = AsymmetricPublicKey.v4(hex32(V4_VEC_PK))?
+    let nonce: [u8; 32] = hex32(V4_NONCE_1)
+
+    // Empty payload rejected
+    assert (try v4_local_encrypt_with_nonce(sk, nonce, "", b"", b"")) == .Err(.EmptyPayload)
+    assert (try v4_public_sign(ask, "", b"", b"")) == .Err(.EmptyPayload)
+
+    // Framing failures: empty, missing dots, empty payload, trailing dot, extra segment, short body
+    assert (try UntrustedToken.parse_v4_local("")) == .Err(.TokenFormat)
+    assert (try UntrustedToken.parse_v4_local("v4.local.")) == .Err(.TokenFormat)
+    assert (try UntrustedToken.parse_v4_local("v4.local..Zm9v")) == .Err(.TokenFormat)
+    assert (try UntrustedToken.parse_v4_local("v4.local.AAAA.")) == .Err(.TokenFormat)
+    assert (try UntrustedToken.parse_v4_local("v4.local.AAAA.BBBB.CCCC")) == .Err(.TokenFormat)
+    assert (try UntrustedToken.parse_v4_local("v4.local.AAAA")) == .Err(.TokenFormat)
+    assert (try UntrustedToken.parse_v4_public("v4.public.AAAA")) == .Err(.TokenFormat)
+
+    // Tampered ciphertext / nonce / tag / signature
+    let tok_l: str = v4_local_encrypt_with_nonce(sk, nonce, V4_SECRET_MSG, V4_KID_FOOTER, b"imp")?
+    let frame_l: TokenFrame = split_token_frame(tok_l)?
+    let body_l: Vec<u8> = b64url_decode(tok_l[frame_l.payload_start..frame_l.payload_end])?
+    // Flip nonce byte 0
+    body_l[0u64] = body_l[0u64] ^ 1u8
+    let bad_n: str = "v4.local."
+    bad_n.push(b64url_encode(body_l.view_of()))
+    bad_n.push(".")
+    bad_n.push(b64url_encode(V4_KID_FOOTER))
+    assert (try v4_local_decrypt_str(sk, bad_n, .Some(V4_KID_FOOTER), b"imp")) == .Err(.TokenValidation)
+    body_l[0u64] = body_l[0u64] ^ 1u8
+    // Flip ciphertext byte 32
+    body_l[32u64] = body_l[32u64] ^ 0x80u8
+    let bad_c: str = "v4.local."
+    bad_c.push(b64url_encode(body_l.view_of()))
+    bad_c.push(".")
+    bad_c.push(b64url_encode(V4_KID_FOOTER))
+    assert (try v4_local_decrypt_str(sk, bad_c, .Some(V4_KID_FOOTER), b"imp")) == .Err(.TokenValidation)
+    body_l[32u64] = body_l[32u64] ^ 0x80u8
+    // Flip last tag byte
+    let last_i: u64 = body_l.len() - 1u64
+    body_l[last_i] = body_l[last_i] ^ 1u8
+    let bad_t: str = "v4.local."
+    bad_t.push(b64url_encode(body_l.view_of()))
+    bad_t.push(".")
+    bad_t.push(b64url_encode(V4_KID_FOOTER))
+    assert (try v4_local_decrypt_str(sk, bad_t, .Some(V4_KID_FOOTER), b"imp")) == .Err(.TokenValidation)
+
+    // Large payload (> 2048 bytes, heap fallback path for both v4.local & v4.public)
+    let big_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(5000u64)
+    big_b.push_str("{\"blob\":\"")
+    for _ in 0u64..4900u64 { big_b.push_byte('A') }
+    big_b.push_str("\"}")
+    let big_msg: str = big_b.to_str()?
+    let big_lt: str = v4_local_encrypt_with_nonce(sk, nonce, big_msg, b"big-footer", b"big-imp")?
+    let big_ld: TrustedToken = v4_local_decrypt_str(sk, big_lt, .Some(b"big-footer"), b"big-imp")?
+    assert big_ld.payload() == big_msg
+
+    let big_pt: str = v4_public_sign(ask, big_msg, b"big-footer", b"big-imp")?
+    let big_pv: TrustedToken = v4_public_verify_str(apk, big_pt, .Some(b"big-footer"), b"big-imp")?
+    assert big_pv.payload() == big_msg
+}

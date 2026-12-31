@@ -1,0 +1,272 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs for all cryptographic
+/// hot paths and `std.Tape` property/fuzz test suites for `paseto`.
+namespace paseto;
+
+@overflow(wrap)
+priv fn fill_pattern(mut buf: [u8], seed0: u64) {
+    let s: u64 = seed0
+    let i: u64 = 0u64
+    while i < buf.len {
+        s = (s * 6364136223846793005u64) + 1442695040888963407u64
+        buf[i] = (s >> 33u64).to_u8()
+        i += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn fill_ascii(mut buf: [u8], seed0: u64) {
+    let s: u64 = seed0
+    let i: u64 = 0u64
+    while i < buf.len {
+        s = (s * 6364136223846793005u64) + 1442695040888963407u64
+        buf[i] = (32u64 + ((s >> 33u64) % 94u64)).to_u8()
+        i += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_pae_blake2b_xchacha_b64() -> u64 {
+    let key: [u8; 32] = [0u8; 32]
+    let nonce24: [u8; 24] = [0u8; 24]
+    let nonce16: [u8; 16] = [0u8; 16]
+    let pt: [u8; 192] = [0u8; 192]
+    let ct: [u8; 192] = [0u8; 192]
+    let dec: [u8; 192] = [0u8; 192]
+    fill_pattern(mut key, 0x1010_2020_3030_4040u64)
+    fill_pattern(mut nonce24, 0x5050_6060_7070_8080u64)
+    for i in 0u64..16u64 { nonce16[i] = nonce24[i] }
+    fill_pattern(mut pt, 0x9090_a0a0_b0b0_c0c0u64)
+
+    // HChaCha20 + XChaCha20 roundtrip
+    let sub: [u8; 32] = hchacha20(key, nonce16)
+    let _ = xchacha20_xor_into(key, nonce24, 0u32, pt, mut ct) ?? ()
+    let _ = xchacha20_xor_into(key, nonce24, 0u32, ct, mut dec) ?? ()
+    assert ct_eq_fixed(pt, dec)
+
+    // XChaCha20-Poly1305 AEAD roundtrip
+    let aad: [u8; 256] = [0u8; 256]
+    let aad_len: u64 = pae3_into(V2_LOCAL_HEADER, nonce24, b"foot", mut aad) ?? 0u64
+    let sealed: [u8; 208] = [0u8; 208]
+    let _ = xchacha20_poly1305_seal_into(key, nonce24, aad[0u64..aad_len], pt, mut sealed) ?? ()
+    let _ = xchacha20_poly1305_open_into(key, nonce24, aad[0u64..aad_len], sealed, mut dec) ?? ()
+    assert ct_eq_fixed(pt, dec)
+
+    // Streaming PAE5 + BLAKE2b MAC + Base64url roundtrip
+    let tag: [u8; 32] = [0u8; 32]
+    let _ = pae5_blake2b_mac_into(sub, V4_LOCAL_HEADER, key, ct, b"foot", b"imp", mut tag) ?? ()
+    let b64: [u8; 44] = [0u8; 44]
+    let b64_n: u64 = b64url_encode_into(tag, mut b64) ?? 0u64
+    let raw_tag: [u8; 32] = [0u8; 32]
+    let raw_n: u64 = b64url_decode_into(b64[0u64..b64_n], mut raw_tag) ?? 0u64
+    assert raw_n == 32u64 && ct_eq_fixed(tag, raw_tag)
+
+    std.bytes.load_u64_le(tag, 0u64) ^ std.bytes.load_u64_le(sub, 8u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_v4_local_and_paserk_and_framing() -> u64 {
+    let key: [u8; 32] = [0u8; 32]
+    let nonce: [u8; 32] = [0u8; 32]
+    let msg: [u8; 96] = [0u8; 96]
+    fill_pattern(mut key, 0xaaaa_bbbb_cccc_ddddu64)
+    fill_pattern(mut nonce, 0x1234_5678_9abc_def0u64)
+    fill_ascii(mut msg, 0xfedc_ba98_7654_3210u64)
+
+    let sk: SymmetricKey = SymmetricKey.from_array(.V4, key)
+    let tok_buf: [u8; 512] = [0u8; 512]
+    let tok_len: u64 = v4_local_encrypt_into(sk, nonce, msg, b"{\"kid\":\"k1\"}", b"assert-0", mut tok_buf) ?? 0u64
+    assert tok_len > 80u64
+
+    // Framing + zero-alloc decrypt
+    let frame: TokenFrame = split_token_frame(tok_buf[0u64..tok_len]) ?? TokenFrame {
+        version: .V2, purpose: .Public, payload_start: 0u64, payload_end: 0u64,
+        has_footer: false, footer_start: 0u64, footer_end: 0u64,
+    }
+    assert frame.version == .V4 && frame.purpose == .Local && frame.has_footer
+
+    let pt_out: [u8; 128] = [0u8; 128]
+    let ft_out: [u8; 64] = [0u8; 64]
+    let (pl, fl): (u64, u64) = v4_local_decrypt_into(
+        sk, tok_buf[0u64..tok_len], .Some(b"{\"kid\":\"k1\"}"), b"assert-0", mut pt_out, mut ft_out,
+    ) ?? (0u64, 0u64)
+    assert pl == 96u64 && fl == 12u64
+    assert ct_eq_fixed(pt_out[0u64..96u64], msg)
+
+    // Zero-alloc PASERK formatting & ID + RFC 3339 datetime parse/format
+    let paserk_buf: [u8; 64] = [0u8; 64]
+    let pk_len: u64 = format_paserk_into("k4.local.", key, mut paserk_buf) ?? 0u64
+    assert pk_len == 52u64
+    let id_buf: [u8; 64] = [0u8; 64]
+    let id_len: u64 = paserk_id_into("k4.lid.", "k4.local.", key, mut id_buf) ?? 0u64
+    assert id_len == 51u64
+
+    let dt: PasetoDateTime = parse_paseto_datetime("2026-12-31T23:59:59Z") ?? PasetoDateTime { secs: 0i64, nanos: 0u32 }
+    let dt_buf: [u8; 20] = [0u8; 20]
+    let dt_n: u64 = format_paseto_datetime_into(dt.secs, mut dt_buf) ?? 0u64
+    assert dt_n == 20u64
+
+    sk.zeroize()
+    std.bytes.load_u64_le(id_buf, 8u64) ^ tok_len
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_ed25519_and_pae4() -> u64 {
+    let seed: [u8; 32] = [0u8; 32]
+    fill_pattern(mut seed, 0x3141_5926_5358_9793u64)
+    let pk: [u8; 32] = ed25519_public(seed)
+    let pae_buf: [u8; 256] = [0u8; 256]
+    let m2_len: u64 = pae4_into(V4_PUBLIC_HEADER, b"hello paseto", b"f", b"i", mut pae_buf) ?? 0u64
+    let sig: [u8; 64] = ed25519_sign(seed, pae_buf[0u64..m2_len])
+    assert ed25519_verify(pk, pae_buf[0u64..m2_len], sig)
+    let bad_sig: [u8; 64] = sig
+    bad_sig[0u64] = bad_sig[0u64] ^ 1u8
+    assert !ed25519_verify(pk, pae_buf[0u64..m2_len], bad_sig)
+    std.bytes.load_u64_le(sig, 0u64)
+}
+
+test "budget_zero_alloc_pae_blake2b_xchacha_b64" {
+    assert proof_zero_alloc_pae_blake2b_xchacha_b64() != 0u64
+}
+
+test "budget_zero_alloc_v4_local_paserk_framing_datetime" {
+    assert proof_zero_alloc_v4_local_and_paserk_and_framing() != 0u64
+}
+
+test "budget_zero_alloc_ed25519_and_pae4" {
+    assert proof_zero_alloc_ed25519_and_pae4() != 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. `std.Tape` Property & Fuzz Tests
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn draw_ascii_str(seed: u64, len: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+    let s: u64 = seed ^ 0x517c_c1b7_2722_0a95u64
+    for _ in 0u64..len {
+        s = (s * 6364136223846793005u64) + 1442695040888963407u64
+        b.push_byte((33u64 + ((s >> 32u64) % 93u64)).to_u8())
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "x" }
+}
+
+@overflow(wrap)
+priv fn draw_raw_bytes(seed: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    let s: u64 = seed ^ 0x9e37_79b9_7f4a_7c15u64
+    for _ in 0u64..len {
+        s = (s * 6364136223846793005u64) + 1442695040888963407u64
+        out.push((s >> 32u64).to_u8())
+    }
+    out
+}
+
+test "prop_v4_local_roundtrip_and_tamper_rejection" (seed: u64, mut t: std.Tape) {
+    let msg_len: u64 = t.pick(512u64) + 1u64
+    let foot_len: u64 = t.pick(96u64)
+    let imp_len: u64 = t.pick(64u64)
+    let key: [u8; 32] = [0u8; 32]
+    let nonce: [u8; 32] = [0u8; 32]
+    fill_pattern(mut key, seed ^ 0x1111u64)
+    fill_pattern(mut nonce, seed ^ 0x2222u64)
+
+    let msg: str = draw_ascii_str(seed ^ 0x3333u64, msg_len)
+    let foot: Vec<u8> = draw_raw_bytes(seed ^ 0x4444u64, foot_len)
+    let imp: Vec<u8> = draw_raw_bytes(seed ^ 0x5555u64, imp_len)
+
+    let sk: SymmetricKey = SymmetricKey.from_array(.V4, key)
+    let tok: str = v4_local_encrypt_with_nonce(sk, nonce, msg, foot.view_of(), imp.view_of())?
+    let ut: UntrustedToken = UntrustedToken.parse_v4_local(tok)?
+    let trusted: TrustedToken = v4_local_decrypt(sk, ut, .Some(foot.view_of()), imp.view_of())?
+    assert trusted.payload() == msg
+    assert ct_eq(trusted.footer(), foot.view_of())
+    assert ct_eq(trusted.implicit_assert(), imp.view_of())
+
+    // Wrong key must always reject
+    let bad_key: [u8; 32] = key
+    bad_key[t.pick(32u64)] = bad_key[0u64] ^ 0xffu8
+    if !ct_eq_fixed(bad_key, key) {
+        let bad_sk: SymmetricKey = SymmetricKey.from_array(.V4, bad_key)
+        assert (try v4_local_decrypt_str(bad_sk, tok, .Some(foot.view_of()), imp.view_of())) == .Err(.TokenValidation)
+    }
+
+    // Wrong implicit assertion must always reject
+    let bad_imp: Vec<u8> = imp.clone()
+    bad_imp.push(0x42u8)
+    assert (try v4_local_decrypt_str(sk, tok, .Some(foot.view_of()), bad_imp.view_of())) == .Err(.TokenValidation)
+}
+
+test "prop_v2_local_roundtrip_and_tamper_rejection" (seed: u64, mut t: std.Tape) {
+    let msg_len: u64 = t.pick(512u64) + 1u64
+    let foot_len: u64 = t.pick(96u64)
+    let key: [u8; 32] = [0u8; 32]
+    let nonce: [u8; 24] = [0u8; 24]
+    fill_pattern(mut key, seed ^ 0x6666u64)
+    fill_pattern(mut nonce, seed ^ 0x7777u64)
+
+    let msg: str = draw_ascii_str(seed ^ 0x8888u64, msg_len)
+    let foot: Vec<u8> = draw_raw_bytes(seed ^ 0x9999u64, foot_len)
+
+    let sk: SymmetricKey = SymmetricKey.from_array(.V2, key)
+    let tok: str = v2_local_encrypt_with_nonce(sk, nonce, msg, foot.view_of())?
+    let trusted: TrustedToken = v2_local_decrypt_str(sk, tok, .Some(foot.view_of()))?
+    assert trusted.payload() == msg
+    assert ct_eq(trusted.footer(), foot.view_of())
+
+    // Mutate one byte in decoded body -> TokenValidation
+    let frame: TokenFrame = split_token_frame(tok)?
+    let body: Vec<u8> = b64url_decode(tok[frame.payload_start..frame.payload_end])?
+    let idx: u64 = t.pick(body.len())
+    body[idx] = body[idx] ^ (1u64 << t.pick(8u64)).to_u8()
+    let bad_tok: str = "v2.local."
+    bad_tok.push(b64url_encode(body.view_of()))
+    if foot_len > 0u64 {
+        bad_tok.push(".")
+        bad_tok.push(b64url_encode(foot.view_of()))
+    }
+    assert (try v2_local_decrypt_str(sk, bad_tok, .Some(foot.view_of()))) == .Err(.TokenValidation)
+}
+
+test "prop_v4_and_v2_public_roundtrip" (seed: u64, mut t: std.Tape) {
+    let msg_len: u64 = t.pick(256u64) + 1u64
+    let foot_len: u64 = t.pick(48u64)
+    let imp_len: u64 = t.pick(32u64)
+    let key_seed: [u8; 32] = [0u8; 32]
+    fill_pattern(mut key_seed, seed ^ 0xabcd_1234u64)
+    key_seed[0u64] = key_seed[0u64] | 1u8
+
+    let msg: str = draw_ascii_str(seed ^ 0xdeadu64, msg_len)
+    let foot: Vec<u8> = draw_raw_bytes(seed ^ 0xbeefu64, foot_len)
+    let imp: Vec<u8> = draw_raw_bytes(seed ^ 0xcafeu64, imp_len)
+
+    let kp4: AsymmetricKeyPair = AsymmetricKeyPair.from_seed(.V4, key_seed)?
+    let tok4: str = v4_public_sign(kp4.secret_key, msg, foot.view_of(), imp.view_of())?
+    let tv4: TrustedToken = v4_public_verify_str(kp4.public_key, tok4, .Some(foot.view_of()), imp.view_of())?
+    assert tv4.payload() == msg
+
+    let kp2: AsymmetricKeyPair = AsymmetricKeyPair.from_seed(.V2, key_seed)?
+    let tok2: str = v2_public_sign(kp2.secret_key, msg, foot.view_of())?
+    let tv2: TrustedToken = v2_public_verify_str(kp2.public_key, tok2, .Some(foot.view_of()))?
+    assert tv2.payload() == msg
+}
+
+test "prop_base64url_and_pae_injectivity" (seed: u64, mut t: std.Tape) {
+    let len: u64 = t.pick(257u64)
+    let raw: Vec<u8> = draw_raw_bytes(seed ^ 0x1357u64, len)
+    let enc: str = b64url_encode(raw.view_of())
+    assert enc.len() == b64url_encoded_len(len)
+    let dec: Vec<u8> = b64url_decode(enc)?
+    assert dec == raw
+
+    // PAE injectivity: shifting boundary between two pieces never collides
+    let split: u64 = if len > 0u64 { t.pick(len) } else { 0u64 }
+    let a1: Vec<u8> = draw_raw_bytes(seed ^ 0x2468u64, len)
+    let p_a: Vec<Vec<u8>> = [a1.slice(0u64, split), a1.slice(split, len)]
+    let p_b: Vec<Vec<u8>> = [a1]
+    assert pae(p_a) != pae(p_b)
+}

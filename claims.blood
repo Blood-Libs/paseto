@@ -1,0 +1,450 @@
+/// Structured PASETO `Claims`, `ClaimsValidationRules`, `Footer`, and
+/// high-level claim-validated v4 token helpers.
+/// Uses explicit caller-provided `now_unix_secs: i64` so `caps: []` requires
+/// zero system clock syscalls.
+namespace paseto;
+
+pub const FOOTER_DEFAULT_MAX_KEYS: u64 = 512u64
+pub const FOOTER_DEFAULT_MAX_LEN: u64 = 8192u64
+
+priv fn is_registered_claim(name: str) -> bool {
+    name == "iss"
+        || name == "sub"
+        || name == "aud"
+        || name == "exp"
+        || name == "nbf"
+        || name == "iat"
+        || name == "jti"
+}
+
+priv fn is_registered_footer_claim(name: str) -> bool {
+    name == "kid" || name == "wpk"
+}
+
+priv fn is_disallowed_footer_value(val: str) -> bool {
+    val.starts_with("k2.local.")
+        || val.starts_with("k4.local.")
+        || val.starts_with("k5.local.")
+        || val.starts_with("k6.local.")
+        || val.starts_with("k2.secret.")
+        || val.starts_with("k3.secret.")
+        || val.starts_with("k4.secret.")
+        || val.starts_with("k5.secret.")
+        || val.starts_with("k6.secret.")
+        || val.starts_with("k2.public.")
+        || val.starts_with("k3.public.")
+        || val.starts_with("k4.public.")
+        || val.starts_with("k5.public.")
+        || val.starts_with("k6.public.")
+}
+
+/// Collection of registered and custom JSON claims carried in a PASETO payload.
+@derive(std.Eq)
+pub struct Claims {
+    priv map: JsonMap,
+}
+
+/// Creates an empty `Claims` object with no pre-populated time claims.
+pub fn Claims.empty() -> Claims {
+    Claims { map: JsonMap.new() }
+}
+
+/// Creates `Claims` with `iat` and `nbf` at `now_unix_secs` and `exp` at `now + 3600`.
+pub fn Claims.new_at(now_unix_secs: i64) -> Claims fails { PasetoError } {
+    Claims.new_expires_in(now_unix_secs, 3600i64)?
+}
+
+/// Creates `Claims` with `iat` and `nbf` at `now_unix_secs` and `exp` at `now + ttl_secs`.
+pub fn Claims.new_expires_in(now_unix_secs: i64, ttl_secs: i64) -> Claims fails { PasetoError } {
+    let c: Claims = Claims.empty()
+    c.set_expires_in(now_unix_secs, ttl_secs)?
+    c
+}
+
+/// Sets `iat`, `nbf`, and `exp` (`now + ttl_secs`) in RFC 3339 UTC format.
+pub fn Claims.set_expires_in(mut c: Claims, now_unix_secs: i64, ttl_secs: i64) fails { PasetoError } {
+    if ttl_secs < 0i64 { fail .InvalidClaim }
+    let exp_secs: i64 = now_unix_secs + ttl_secs
+    let now_str: str = format_paseto_datetime(now_unix_secs)?
+    let exp_str: str = format_paseto_datetime(exp_secs)?
+    c.issued_at(now_str)?
+    c.not_before(now_str)?
+    c.expiration(exp_str)?
+}
+
+/// Removes the `exp` claim so the token is marked non-expiring.
+pub fn Claims.non_expiring(mut c: Claims) {
+    let _ = c.map.shift_remove("exp")
+}
+
+/// Sets `iss` (rejects empty string).
+pub fn Claims.issuer(mut c: Claims, iss: str) fails { PasetoError } {
+    if iss.is_empty() { fail .InvalidClaim }
+    c.map.insert("iss", std.json.Value.Str { value: iss.clone() })
+}
+
+/// Sets `sub` (rejects empty string).
+pub fn Claims.subject(mut c: Claims, sub: str) fails { PasetoError } {
+    if sub.is_empty() { fail .InvalidClaim }
+    c.map.insert("sub", std.json.Value.Str { value: sub.clone() })
+}
+
+/// Sets `aud` (rejects empty string).
+pub fn Claims.audience(mut c: Claims, aud: str) fails { PasetoError } {
+    if aud.is_empty() { fail .InvalidClaim }
+    c.map.insert("aud", std.json.Value.Str { value: aud.clone() })
+}
+
+/// Sets `jti` (rejects empty string).
+pub fn Claims.token_identifier(mut c: Claims, jti: str) fails { PasetoError } {
+    if jti.is_empty() { fail .InvalidClaim }
+    c.map.insert("jti", std.json.Value.Str { value: jti.clone() })
+}
+
+/// Sets `exp` after validating strict PASETO RFC 3339 datetime format.
+pub fn Claims.expiration(mut c: Claims, exp: str) fails { PasetoError } {
+    let _ = parse_paseto_datetime(exp)?
+    c.map.insert("exp", std.json.Value.Str { value: exp.clone() })
+}
+
+/// Sets `nbf` after validating strict PASETO RFC 3339 datetime format.
+pub fn Claims.not_before(mut c: Claims, nbf: str) fails { PasetoError } {
+    let _ = parse_paseto_datetime(nbf)?
+    c.map.insert("nbf", std.json.Value.Str { value: nbf.clone() })
+}
+
+/// Sets `iat` after validating strict PASETO RFC 3339 datetime format.
+pub fn Claims.issued_at(mut c: Claims, iat: str) fails { PasetoError } {
+    let _ = parse_paseto_datetime(iat)?
+    c.map.insert("iat", std.json.Value.Str { value: iat.clone() })
+}
+
+/// Adds a custom JSON value claim (rejects the 7 registered claim names).
+pub fn Claims.add_additional(mut c: Claims, claim: str, move value: std.json.Value) fails { PasetoError } {
+    if is_registered_claim(claim) { fail .InvalidClaim }
+    c.map.insert(claim.clone(), move value)
+}
+
+/// Adds a custom string claim (rejects registered claim names).
+pub fn Claims.add_additional_str(mut c: Claims, claim: str, value: str) fails { PasetoError } {
+    c.add_additional(claim, std.json.Value.Str { value: value.clone() })?
+}
+
+/// Adds a custom `i64` claim (rejects registered claim names).
+pub fn Claims.add_additional_i64(mut c: Claims, claim: str, value: i64) fails { PasetoError } {
+    c.add_additional(claim, std.json.Value.from_i64(value))?
+}
+
+/// Adds a custom `bool` claim (rejects registered claim names).
+pub fn Claims.add_additional_bool(mut c: Claims, claim: str, value: bool) fails { PasetoError } {
+    c.add_additional(claim, std.json.Value.Bool { value })?
+}
+
+@inline
+pub fn Claims.contains_claim(c: Claims, claim: str) -> bool {
+    c.map.contains(claim)
+}
+
+@inline
+pub fn Claims.get_claim(c: Claims, claim: str) -> Option<view std.json.Value> {
+    c.map.get_view(claim)
+}
+
+@inline
+pub fn Claims.get_str(c: Claims, claim: str) -> Option<view str> {
+    c.map.get_str(claim)
+}
+
+@inline
+pub fn Claims.remove_claim(mut c: Claims, claim: str) -> Option<std.json.Value> {
+    c.map.shift_remove(claim)
+}
+
+/// Parses `Claims` from a JSON string, verifying unique keys and registered
+/// claim types (`String`, and RFC 3339 datetime for `exp`/`nbf`/`iat`).
+pub fn Claims.from_str(text: str) -> Claims fails { PasetoError } {
+    let map: JsonMap = parse_unique_json_object(text)?
+    let regs: [str; 7] = ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"]
+    for i in 0u64..7u64 {
+        let name: str = regs[i]
+        match map.get_view(name) {
+            .Some(v) => match v.as_str_view() {
+                .Some(s) => {
+                    if name == "exp" || name == "nbf" || name == "iat" {
+                        let _ = parse_paseto_datetime(s)?
+                    }
+                },
+                .None => fail .InvalidClaim,
+            },
+            .None => (),
+        }
+    }
+    Claims { map }
+}
+
+/// Parses `Claims` from UTF-8 JSON bytes.
+pub fn Claims.from_bytes(bytes: [u8]) -> Claims fails { PasetoError } {
+    let text: str = try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        std.Malformed { .. } => fail .ClaimInvalidUtf8,
+    }
+    Claims.from_str(text)?
+}
+
+/// Serializes `Claims` to compact JSON preserving key insertion order.
+pub fn Claims.to_json_str(c: Claims) -> str {
+    encode_json_map(c.map)
+}
+
+/// Validation rules for registered PASETO claims.
+@derive(std.Eq)
+pub struct ClaimsValidationRules {
+    priv check_valid_at: bool,
+    priv allow_non_exp: bool,
+    priv expect_iss: Option<str>,
+    priv expect_sub: Option<str>,
+    priv expect_aud: Option<str>,
+    priv expect_jti: Option<str>,
+}
+
+/// Default rules: requires and validates `nbf`, `iat`, and `exp`.
+pub fn ClaimsValidationRules.new() -> ClaimsValidationRules {
+    ClaimsValidationRules {
+        check_valid_at: true,
+        allow_non_exp: false,
+        expect_iss: .None,
+        expect_sub: .None,
+        expect_aud: .None,
+        expect_jti: .None,
+    }
+}
+
+pub fn ClaimsValidationRules.disable_valid_at(mut r: ClaimsValidationRules) {
+    r.check_valid_at = false
+}
+
+pub fn ClaimsValidationRules.allow_non_expiring(mut r: ClaimsValidationRules) {
+    r.allow_non_exp = true
+}
+
+pub fn ClaimsValidationRules.validate_issuer_with(mut r: ClaimsValidationRules, iss: str) {
+    r.expect_iss = .Some(iss.clone())
+}
+
+pub fn ClaimsValidationRules.validate_subject_with(mut r: ClaimsValidationRules, sub: str) {
+    r.expect_sub = .Some(sub.clone())
+}
+
+pub fn ClaimsValidationRules.validate_audience_with(mut r: ClaimsValidationRules, aud: str) {
+    r.expect_aud = .Some(aud.clone())
+}
+
+pub fn ClaimsValidationRules.validate_token_identifier_with(mut r: ClaimsValidationRules, jti: str) {
+    r.expect_jti = .Some(jti.clone())
+}
+
+/// Validates registered claims against `r` at explicit UTC timestamp `now_unix_secs`.
+pub fn ClaimsValidationRules.validate_claims(
+    r: ClaimsValidationRules,
+    claims: Claims,
+    now_unix_secs: i64,
+) fails { PasetoError } {
+    if r.check_valid_at {
+        match claims.map.get_view("nbf") {
+            .Some(v) => match v.as_str_view() {
+                .Some(s) => {
+                    let dt: PasetoDateTime = try {
+                        parse_paseto_datetime(s)?
+                    } catch {
+                        _err => fail .ClaimValidation { kind: .ParseNbf },
+                    }
+                    if compare_unix_secs_to_dt(now_unix_secs, dt) < 0i32 {
+                        fail .ClaimValidation { kind: .Nbf }
+                    }
+                },
+                .None => fail .ClaimValidation { kind: .NoStrNbf },
+            },
+            .None => fail .ClaimValidation { kind: .NoNbf },
+        }
+
+        match claims.map.get_view("iat") {
+            .Some(v) => match v.as_str_view() {
+                .Some(s) => {
+                    let dt: PasetoDateTime = try {
+                        parse_paseto_datetime(s)?
+                    } catch {
+                        _err => fail .ClaimValidation { kind: .ParseIat },
+                    }
+                    if compare_unix_secs_to_dt(now_unix_secs, dt) < 0i32 {
+                        fail .ClaimValidation { kind: .Iat }
+                    }
+                },
+                .None => fail .ClaimValidation { kind: .NoStrIat },
+            },
+            .None => fail .ClaimValidation { kind: .NoIat },
+        }
+    }
+
+    match claims.map.get_view("exp") {
+        .Some(v) => match v.as_str_view() {
+            .Some(s) => {
+                let dt: PasetoDateTime = try {
+                    parse_paseto_datetime(s)?
+                } catch {
+                    _err => fail .ClaimValidation { kind: .ParseExp },
+                }
+                if compare_unix_secs_to_dt(now_unix_secs, dt) > 0i32 {
+                    fail .ClaimValidation { kind: .Exp }
+                }
+            },
+            .None => fail .ClaimValidation { kind: .NoStrExp },
+        },
+        .None => {
+            if !r.allow_non_exp {
+                fail .ClaimValidation { kind: .NoExp }
+            }
+        },
+    }
+
+    match r.expect_iss {
+        .Some(want) => match claims.map.get_str("iss") {
+            .Some(got) => if got != want { fail .ClaimValidation { kind: .Iss } },
+            .None => if claims.map.contains("iss") { fail .ClaimValidation { kind: .Iss } } else { fail .ClaimValidation { kind: .NoIss } },
+        },
+        .None => (),
+    }
+    match r.expect_sub {
+        .Some(want) => match claims.map.get_str("sub") {
+            .Some(got) => if got != want { fail .ClaimValidation { kind: .Sub } },
+            .None => if claims.map.contains("sub") { fail .ClaimValidation { kind: .Sub } } else { fail .ClaimValidation { kind: .NoSub } },
+        },
+        .None => (),
+    }
+    match r.expect_aud {
+        .Some(want) => match claims.map.get_str("aud") {
+            .Some(got) => if got != want { fail .ClaimValidation { kind: .Aud } },
+            .None => if claims.map.contains("aud") { fail .ClaimValidation { kind: .Aud } } else { fail .ClaimValidation { kind: .NoAud } },
+        },
+        .None => (),
+    }
+    match r.expect_jti {
+        .Some(want) => match claims.map.get_str("jti") {
+            .Some(got) => if got != want { fail .ClaimValidation { kind: .Jti } },
+            .None => if claims.map.contains("jti") { fail .ClaimValidation { kind: .Jti } } else { fail .ClaimValidation { kind: .NoJti } },
+        },
+        .None => (),
+    }
+}
+
+/// JSON-encoded PASETO footer with key-count, length, and PASERK-leak guards.
+@derive(std.Eq)
+pub struct Footer {
+    priv map: JsonMap,
+    priv lim_keys: u64,
+    priv lim_len: u64,
+}
+
+pub fn Footer.new() -> Footer {
+    Footer {
+        map: JsonMap.new(),
+        lim_keys: FOOTER_DEFAULT_MAX_KEYS,
+        lim_len: FOOTER_DEFAULT_MAX_LEN,
+    }
+}
+
+pub fn Footer.max_keys(mut f: Footer, max_k: u64) {
+    f.lim_keys = max_k
+}
+
+pub fn Footer.max_len(mut f: Footer, max_l: u64) {
+    f.lim_len = max_l
+}
+
+pub fn Footer.key_id(mut f: Footer, id: PaserkId) {
+    f.map.insert("kid", std.json.Value.Str { value: id.to_str() })
+}
+
+pub fn Footer.add_additional(mut f: Footer, claim: str, value: str) fails { PasetoError } {
+    if is_disallowed_footer_value(value) || is_registered_footer_claim(claim) {
+        fail .InvalidClaim
+    }
+    f.map.insert(claim.clone(), std.json.Value.Str { value: value.clone() })
+}
+
+@inline
+pub fn Footer.contains_claim(f: Footer, claim: str) -> bool {
+    f.map.contains(claim)
+}
+
+@inline
+pub fn Footer.get_claim(f: Footer, claim: str) -> Option<view std.json.Value> {
+    f.map.get_view(claim)
+}
+
+@inline
+pub fn Footer.get_str(f: Footer, claim: str) -> Option<view str> {
+    f.map.get_str(claim)
+}
+
+pub fn Footer.parse_str(mut f: Footer, s: str) fails { PasetoError } {
+    if s.len() > f.lim_len { fail .FooterParsing }
+    if count_footer_keys(s) > f.lim_keys { fail .FooterParsing }
+    let parsed: JsonMap = try {
+        parse_unique_json_object(s)?
+    } catch {
+        _err => fail .FooterParsing,
+    }
+    f.map = move parsed
+}
+
+pub fn Footer.parse_bytes(mut f: Footer, bytes: [u8]) fails { PasetoError } {
+    let text: str = try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        std.Malformed { .. } => fail .FooterParsing,
+    }
+    f.parse_str(text)?
+}
+
+pub fn Footer.from_trusted(token: TrustedToken) -> Footer fails { PasetoError } {
+    let raw: [u8] = token.footer()
+    if raw.len == 0u64 { fail .FooterParsing }
+    let f: Footer = Footer.new()
+    f.parse_bytes(raw)?
+    f
+}
+
+pub fn Footer.to_json_str(f: Footer) -> str {
+    encode_json_map(f.map)
+}
+
+/// High-level `v4.local` decrypt + registered claims validation at `now_unix_secs`.
+pub fn v4_local_decrypt_claims(
+    sk: SymmetricKey,
+    token: UntrustedToken,
+    rules: ClaimsValidationRules,
+    now_unix_secs: i64,
+    expected_footer: Option<[u8]>,
+    implicit_assert: [u8],
+) -> (TrustedToken, Claims) fails { PasetoError } {
+    let trusted: TrustedToken = v4_local_decrypt(sk, token, expected_footer, implicit_assert)?
+    let claims: Claims = Claims.from_str(trusted.payload())?
+    rules.validate_claims(claims, now_unix_secs)?
+    (trusted, claims)
+}
+
+/// High-level `v4.public` verify + registered claims validation at `now_unix_secs`.
+pub fn v4_public_verify_claims(
+    pk: AsymmetricPublicKey,
+    token: UntrustedToken,
+    rules: ClaimsValidationRules,
+    now_unix_secs: i64,
+    expected_footer: Option<[u8]>,
+    implicit_assert: [u8],
+) -> (TrustedToken, Claims) fails { PasetoError } {
+    let trusted: TrustedToken = v4_public_verify(pk, token, expected_footer, implicit_assert)?
+    let claims: Claims = Claims.from_str(trusted.payload())?
+    rules.validate_claims(claims, now_unix_secs)?
+    (trusted, claims)
+}

@@ -1,0 +1,195 @@
+/// Strict PASETO RFC 3339 datetime parsing and UTC formatting.
+/// Supports years `0000..=9999`, arbitrary-length fractional seconds on input,
+/// and enforces uppercase `'T'` and `'Z'` per the PASETO claims specification.
+/// Zero capabilities (`caps: []`), zero heap allocations on parse.
+namespace paseto;
+
+/// UTC instant represented as Unix seconds plus sub-second nanoseconds (`0..1_000_000_000`).
+@derive(std.Eq, std.Ord, std.Show, Copy)
+pub struct PasetoDateTime {
+    pub secs: i64,
+    pub nanos: u32,
+}
+
+@inline
+priv fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+@inline
+priv fn parse_2d(bs: [u8], pos: u64) -> u64 fails { PasetoError } {
+    let a: u8 = bs[pos]
+    let b: u8 = bs[pos + 1u64]
+    if !is_digit(a) || !is_digit(b) { fail .InvalidClaim }
+    ((a - '0').to_u64() * 10u64) + (b - '0').to_u64()
+}
+
+@inline
+priv fn parse_4d(bs: [u8], pos: u64) -> u64 fails { PasetoError } {
+    let hi: u64 = parse_2d(bs, pos)?
+    let lo: u64 = parse_2d(bs, pos + 2u64)?
+    hi * 100u64 + lo
+}
+
+@inline
+priv fn is_leap_year(y: u64) -> bool {
+    (y % 4u64 == 0u64 && y % 100u64 != 0u64) || (y % 400u64 == 0u64)
+}
+
+priv fn days_in_month(y: u64, m: u64) -> u64 {
+    if m == 2u64 {
+        if is_leap_year(y) { 29u64 } else { 28u64 }
+    } else if m == 4u64 || m == 6u64 || m == 9u64 || m == 11u64 {
+        30u64
+    } else {
+        31u64
+    }
+}
+
+/// Howard Hinnant's proleptic Gregorian `days_from_civil` (days since 1970-01-01).
+priv fn civil_to_unix_days(year: i64, month: i64, day: i64) -> i64 {
+    let y: i64 = if month <= 2i64 { year - 1i64 } else { year }
+    let era: i64 = if y >= 0i64 { y / 400i64 } else { (y - 399i64) / 400i64 }
+    let yoe: i64 = y - era * 400i64
+    let m_adj: i64 = if month > 2i64 { month - 3i64 } else { month + 9i64 }
+    let doy: i64 = (153i64 * m_adj + 2i64) / 5i64 + day - 1i64
+    let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+/// Howard Hinnant's proleptic Gregorian `civil_from_days` -> `(year, month, day)`.
+priv fn unix_days_to_civil(z_in: i64) -> (i64, u64, u64) {
+    let z: i64 = z_in + 719468i64
+    let era: i64 = if z >= 0i64 { z / 146097i64 } else { (z - 146096i64) / 146097i64 }
+    let doe: i64 = z - era * 146097i64
+    let yoe: i64 = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y: i64 = yoe + era * 400i64
+    let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp: i64 = (5i64 * doy + 2i64) / 153i64
+    let d: i64 = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m: i64 = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let yf: i64 = if m <= 2i64 { y + 1i64 } else { y }
+    (yf, m.to_u64(), d.to_u64())
+}
+
+/// Parses a PASETO-compliant RFC 3339 datetime string with zero heap allocations.
+/// Requires uppercase `'T'` separator and uppercase `'Z'` (when using UTC suffix).
+pub fn parse_paseto_datetime(s: str) -> PasetoDateTime fails { PasetoError } {
+    let bs: [u8] = s
+    let n: u64 = bs.len
+    if n < 20u64 { fail .InvalidClaim }
+    if bs[4u64] != '-' || bs[7u64] != '-' || bs[10u64] != 'T' || bs[13u64] != ':' || bs[16u64] != ':' {
+        fail .InvalidClaim
+    }
+    let year: u64 = parse_4d(bs, 0u64)?
+    let month: u64 = parse_2d(bs, 5u64)?
+    let day: u64 = parse_2d(bs, 8u64)?
+    let hour: u64 = parse_2d(bs, 11u64)?
+    let minute: u64 = parse_2d(bs, 14u64)?
+    let second: u64 = parse_2d(bs, 17u64)?
+
+    if month < 1u64 || month > 12u64 { fail .InvalidClaim }
+    if day < 1u64 || day > days_in_month(year, month) { fail .InvalidClaim }
+    if hour > 23u64 || minute > 59u64 || second > 59u64 { fail .InvalidClaim }
+
+    let pos: u64 = 19u64
+    let nanos: u32 = 0u32
+    if pos < n && bs[pos] == '.' {
+        pos += 1u64
+        let frac_start: u64 = pos
+        let scale: u32 = 100_000_000u32
+        while pos < n && is_digit(bs[pos]) {
+            if scale > 0u32 {
+                nanos += (bs[pos] - '0').to_u32() * scale
+                scale = scale / 10u32
+            }
+            pos += 1u64
+        }
+        if pos == frac_start { fail .InvalidClaim }
+    }
+
+    if pos >= n { fail .InvalidClaim }
+    let offset_secs: i64 = 0i64
+    let tz: u8 = bs[pos]
+    if tz == 'Z' {
+        if pos + 1u64 != n { fail .InvalidClaim }
+    } else if tz == '+' || tz == '-' {
+        if pos + 6u64 != n || bs[pos + 3u64] != ':' { fail .InvalidClaim }
+        let oh: u64 = parse_2d(bs, pos + 1u64)?
+        let om: u64 = parse_2d(bs, pos + 4u64)?
+        if oh > 23u64 || om > 59u64 { fail .InvalidClaim }
+        let mag: i64 = (oh * 3600u64 + om * 60u64).to_i64()
+        offset_secs = if tz == '+' { mag } else { 0i64 - mag }
+    } else {
+        fail .InvalidClaim
+    }
+
+    let days: i64 = civil_to_unix_days(year.to_i64(), month.to_i64(), day.to_i64())
+    let secs: i64 = days * 86400i64 + (hour * 3600u64 + minute * 60u64 + second).to_i64() - offset_secs
+    PasetoDateTime { secs, nanos }
+}
+
+/// Compares `now_unix_secs` (at `.0` nanoseconds) against a parsed `PasetoDateTime`.
+/// Returns `-1` if `now < dt`, `0` if equal, `1` if `now > dt`.
+@inline
+pub fn compare_unix_secs_to_dt(now_unix_secs: i64, dt: PasetoDateTime) -> i32 {
+    if now_unix_secs < dt.secs {
+        -1i32
+    } else if now_unix_secs > dt.secs {
+        1i32
+    } else if dt.nanos > 0u32 {
+        -1i32
+    } else {
+        0i32
+    }
+}
+
+priv fn write_2d(mut out: [u8], pos: u64, v: u64) requires pos + 2u64 <= out.len {
+    out[pos] = (48u64 + (v / 10u64)).to_u8()
+    out[pos + 1u64] = (48u64 + (v % 10u64)).to_u8()
+}
+
+/// Formats `unix_secs` as RFC 3339 UTC without fractional seconds (`YYYY-MM-DDTHH:MM:SSZ`)
+/// into a 20-byte buffer with zero heap allocations.
+pub fn format_paseto_datetime_into(unix_secs: i64, mut out: [u8]) -> u64 fails { PasetoError } {
+    if out.len < 20u64 { fail .BufferTooSmall }
+    let days: i64 = if unix_secs >= 0i64 {
+        unix_secs / 86400i64
+    } else {
+        (unix_secs - 86399i64) / 86400i64
+    }
+    let rem: u64 = (unix_secs - days * 86400i64).to_u64()
+    let (year, month, day): (i64, u64, u64) = unix_days_to_civil(days)
+    if year < 0i64 || year > 9999i64 { fail .InvalidClaim }
+    let y: u64 = year.to_u64()
+    let hour: u64 = rem / 3600u64
+    let min_rem: u64 = rem % 3600u64
+    let minute: u64 = min_rem / 60u64
+    let second: u64 = min_rem % 60u64
+
+    write_2d(mut out, 0u64, y / 100u64)
+    write_2d(mut out, 2u64, y % 100u64)
+    out[4u64] = '-'
+    write_2d(mut out, 5u64, month)
+    out[7u64] = '-'
+    write_2d(mut out, 8u64, day)
+    out[10u64] = 'T'
+    write_2d(mut out, 11u64, hour)
+    out[13u64] = ':'
+    write_2d(mut out, 14u64, minute)
+    out[16u64] = ':'
+    write_2d(mut out, 17u64, second)
+    out[19u64] = 'Z'
+    20u64
+}
+
+/// Formats `unix_secs` as an RFC 3339 UTC string (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn format_paseto_datetime(unix_secs: i64) -> str fails { PasetoError } {
+    let buf: [u8; 20] = [0u8; 20]
+    let _ = format_paseto_datetime_into(unix_secs, mut buf)?
+    try {
+        std.text.from_utf8_slice(buf)?
+    } catch {
+        std.Malformed { .. } => fail .InvalidClaim,
+    }
+}

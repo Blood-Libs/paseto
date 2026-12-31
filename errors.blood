@@ -1,0 +1,94 @@
+/// Error types, protocol versions, and token purposes for PASETO.
+namespace paseto;
+
+/// Protocol version supported by this library.
+@derive(std.Eq, std.Show, Copy)
+pub enum Version {
+    V2,
+    V4,
+}
+
+/// Token purpose: symmetric authenticated encryption (`Local`) or asymmetric
+/// digital signatures (`Public`).
+@derive(std.Eq, std.Show, Copy)
+pub enum Purpose {
+    Local,
+    Public,
+}
+
+/// Detailed failure category produced during registered claim validation.
+@derive(std.Eq, std.Show, Copy)
+pub enum ClaimValidationError {
+    Aud,
+    Exp,
+    Iat,
+    Iss,
+    Jti,
+    Nbf,
+    Sub,
+    NoAud,
+    NoExp,
+    NoIat,
+    NoIss,
+    NoJti,
+    NoNbf,
+    NoSub,
+    NoStrExp,
+    NoStrIat,
+    NoStrNbf,
+    ParseExp,
+    ParseIat,
+    ParseNbf,
+}
+
+/// Errors returned by PASETO token, key, PASERK, claim, and footer operations.
+@derive(std.Eq, std.Show, Copy)
+pub enum PasetoError {
+    TokenFormat,
+    Base64,
+    TokenValidation,
+    Key,
+    Encryption,
+    EmptyPayload,
+    InvalidClaim,
+    ClaimValidation { kind: ClaimValidationError },
+    ClaimInvalidUtf8,
+    ClaimInvalidJson,
+    PaserkParsing,
+    Signing,
+    PayloadInvalidUtf8,
+    FooterParsing,
+    InvalidNonce,
+    BufferTooSmall,
+}
+
+/// Returns the canonical PASETO header string for `(version, purpose)`.
+@inline
+pub fn token_header(version: Version, purpose: Purpose) -> str {
+    match version {
+        .V2 => match purpose {
+            .Local => "v2.local.",
+            .Public => "v2.public.",
+        },
+        .V4 => match purpose {
+            .Local => "v4.local.",
+            .Public => "v4.public.",
+        },
+    }
+}
+
+/// Minimum decoded message body length (strictly greater than this) for a valid
+/// non-empty payload in `(version, purpose)`.
+@inline
+pub fn min_body_overhead(version: Version, purpose: Purpose) -> u64 {
+    match version {
+        .V2 => match purpose {
+            .Local => 40u64,
+            .Public => 64u64,
+        },
+        .V4 => match purpose {
+            .Local => 64u64,
+            .Public => 64u64,
+        },
+    }
+}
