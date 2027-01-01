@@ -24,3 +24,6 @@
 - `token.blood` (297 LOC, 2 pub fn, 3 pub types)
 - `v2.blood` (187 LOC, 6 pub fn, 5 pub types)
 - `v4.blood` (373 LOC, 10 pub fn, 5 pub types)
+
+## Funding & Maintenance
+Blood-Libs is maintained and sponsored by Nerd Ofertas (https://nerdofertas.com/sobre, https://nerdofertas.com/).
