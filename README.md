@@ -1,5 +1,14 @@
 # paseto
 
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/paseto/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/paseto/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/paseto@v0.1.0`
+> **Docs & Benchmarks:** [blood-libs.github.io/paseto/](https://blood-libs.github.io/paseto/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Security & Crypto
+
+> CI-verified on BIR VM + native LLVM x86_64. Benchmark vs Rust `1.101` queued for suite `v0.34.0`.
+<!-- blood-libs:header:end -->
+
 Pure Blood (`v0.0.26`) implementation of **PASETO** (Platform-Agnostic Security Tokens)
 versions **v4** (`v4.local`, `v4.public`) and **v2** (`v2.local`, `v2.public`),
 **PASERK** key serialization and IDs (`k4.*`, `k2.*`), Pre-Authentication Encoding (PAE),
